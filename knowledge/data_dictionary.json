@@ -1,0 +1,115 @@
+{
+    "database": "olist",
+    "sql_dialect": "MySQL",
+    "currency": "BRL",
+    "tables": {
+        "customers": {
+            "description": "Customer identification and geographical information.",
+            "granularity": "One row per customer_id.",
+            "primary_key": ["customer_id"],
+            "columns": {
+                "customer_id": "Customer identifier used to link with orders.",
+                "customer_unique_id": "Unique identifier of an actual customer across multiple orders.",
+                "customer_zip_code_prefix": "Customer postal code prefix.",
+                "customer_city": "Customer city.",
+                "customer_state": "Brazilian state abbreviation."
+            }
+        },
+        "orders": {
+            "description": "Order lifecycle, purchase status and delivery information.",
+            "granularity": "One row per order.",
+            "primary_key": ["order_id"],
+            "columns": {
+                "order_id": "Unique order identifier.",
+                "customer_id": "Customer identifier used to join with customers.",
+                "order_status": "Current status of the order.",
+                "order_purchase_timestamp": "Date and time when the order was placed.",
+                "order_approved_at": "Date and time when the order was approved.",
+                "order_delivered_carrier_date": "Date and time when the order was handed to the carrier.",
+                "order_delivered_customer_date": "Actual delivery date and time.",
+                "order_estimated_delivery_date": "Estimated delivery date."
+            }
+        },
+        "order_items": {
+            "description": "Individual products purchased within an order.",
+            "granularity": "One row per order item.",
+            "primary_key": [
+                "order_id",
+                "order_item_id"
+            ],
+            "columns": {
+                "order_id": "Order identifier used to join with orders.",
+                "order_item_id": "Sequential item identifier within an order.",
+                "product_id": "Unique product identifier.",
+                "seller_id": "Unique seller identifier.",
+                "shipping_limit_date": "Deadline for the seller to hand the item to the logistics partner.",
+                "price": "Item selling price excluding freight charges.",
+                "freight_value": "Freight charge associated with the item."
+            }
+        },
+        "order_payments": {
+            "description": "Payment transactions and payment methods associated with orders.",
+            "granularity": "One row per payment sequence within an order.",
+            "primary_key": [
+                "order_id",
+                "payment_sequential"
+            ],
+            "columns": {
+                "order_id": "Order identifier used to join with orders.",
+                "payment_sequential": "Sequential payment identifier within an order.",
+                "payment_type": "Payment method used by the customer.",
+                "payment_installments": "Number of payment installments.",
+                "payment_value": "Amount associated with the payment record."
+            }
+        }
+    },
+    "relationships": [
+        {
+            "from": "orders.customer_id",
+            "to": "customers.customer_id",
+            "type": "many-to-one"
+        },
+        {
+            "from": "order_items.order_id",
+            "to": "orders.order_id",
+            "type": "many-to-one"
+        },
+        {
+            "from": "order_payments.order_id",
+            "to": "orders.order_id",
+            "type": "many-to-one"
+        }
+    ],
+    "business_metrics": {
+        "total_orders": "COUNT(DISTINCT orders.order_id)",
+        "total_customers": "COUNT(DISTINCT customers.customer_unique_id)",
+        "total_sales": "SUM(order_items.price) for delivered orders",
+        "total_freight": "SUM(order_items.freight_value)",
+        "total_payment": "SUM(order_payments.payment_value)",
+        "average_order_value": "Total sales divided by distinct delivered orders in the same population",
+        "delivered_orders": "Distinct orders where order_status = 'delivered'",
+        "cancelled_orders": "Distinct orders where order_status = 'canceled'",
+        "delivery_days": "TIMESTAMPDIFF(DAY, order_purchase_timestamp, order_delivered_customer_date)",
+        "repeat_customers": "Customers with more than one distinct delivered order",
+        "late_delivery": "Delivered orders where actual delivery date is greater than estimated delivery date"
+    },
+    "business_rules": [
+        "Use customer_unique_id to identify actual unique customers.",
+        "Use customer_id to join customers with orders.",
+        "Use order_purchase_timestamp for purchase-related date filters.",
+        "Use order_id to join orders with order_items.",
+        "Use order_id to join orders with order_payments.",
+        "Default sales calculations to delivered orders unless the user specifies otherwise.",
+        "Do not include freight charges in merchandise sales unless explicitly requested.",
+        "Do not treat payment_value as company profit or net revenue.",
+        "An order may contain multiple items and multiple payment records.",
+        "Aggregate order_items and order_payments separately at order level before combining their monetary metrics.",
+        "Use COUNT(DISTINCT order_id) when counting orders after joining item-level or payment-level tables.",
+        "Calculate customer repeat behavior using customer_unique_id.",
+        "Do not invent tables or columns that are not available in the database.",
+        "Return monetary values in Brazilian Real (BRL).",
+        "Use historical dates available in the dataset rather than assuming current-year data.",
+        "Exclude NULL delivery dates when calculating delivery duration.",
+        "Do not assume unavailable product names or seller attributes from their identifiers."
+    ]
+}

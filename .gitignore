@@ -221,3 +221,19 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# QueryKart AI - Project specific configurations
+
+# Additional environment files
+.env.*
+!.env.example
+
+# Local datasets
+data/
+
+# ChromaDB vector storage
+chroma_db/
+
+# Database backups
+*.sql.bak
+*.dump
