@@ -1,0 +1,164 @@
+[
+  {
+    "example_id": "RAG_E1",
+    "question": "Monthly cancellation rate. Using olist.orders, return one row per purchase month in 2018 with purchase_month, total_orders,\ncanceled_orders, and cancellation_pct. Use all orders in the denominator and order_status = 'canceled'\nfor the numerator. Include months with orders even if none were canceled. Sort chronologically.",
+    "sql": "SELECT DATE_FORMAT(order_purchase_timestamp, '%Y-%m') AS purchase_month,\n       COUNT(*) AS total_orders,\n       SUM(CASE WHEN order_status = 'canceled' THEN 1 ELSE 0 END) AS canceled_orders,\n       ROUND(100.0 * SUM(CASE WHEN order_status = 'canceled' THEN 1 ELSE 0 END) / COUNT(*), 2) AS cancellation_pct\nFROM olist.orders\nWHERE order_purchase_timestamp >= '2018-01-01'\n  AND order_purchase_timestamp < '2019-01-01'\nGROUP BY purchase_month\nORDER BY purchase_month",
+    "category": "order_analytics",
+    "difficulty": "basic",
+    "tables": [
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_E2",
+    "question": "Orders missing an approval timestamp. Using olist.orders, report orders placed in January 2018 by order_status. Return order_status,\ntotal_orders, and orders_missing_approval, based on order_approved_at.\nShow only statuses with at least one missing approval timestamp.\nSort by the missing count descending, then by status.",
+    "sql": "SELECT order_status, COUNT(*) AS total_orders,\n       SUM(CASE WHEN order_approved_at IS NULL THEN 1 ELSE 0 END) AS orders_missing_approval\nFROM olist.orders\nWHERE order_purchase_timestamp >= '2018-01-01'\n  AND order_purchase_timestamp < '2018-02-01'\nGROUP BY order_status\nHAVING orders_missing_approval > 0\nORDER BY orders_missing_approval DESC, order_status ASC",
+    "category": "order_analytics",
+    "difficulty": "basic",
+    "tables": [
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_E3",
+    "question": "High-volume sellers. Using olist.order_items, find sellers with at least 50 item rows across the dataset. Return seller_id,\nitem_count, and merchandise_sales, defined as the sum of price. Sort by item count descending,\nthen by seller ID.",
+    "sql": "SELECT seller_id, COUNT(*) AS item_count, SUM(price) AS merchandise_sales\nFROM olist.order_items\nGROUP BY seller_id\nHAVING COUNT(*) >= 50\nORDER BY item_count DESC, seller_id ASC",
+    "category": "seller_analytics",
+    "difficulty": "basic",
+    "tables": [
+      "order_items"
+    ]
+  },
+  {
+    "example_id": "RAG_E4",
+    "question": "Payment entry summary. Using olist.order_payments, return one row per payment_type with payment_type, payment_entries,\ndistinct_orders, and total_payment_value. Include only rows with payment_value > 0.\nSort by total payment value descending, then by payment type.",
+    "sql": "SELECT payment_type, COUNT(*) AS payment_entries,\n       COUNT(DISTINCT order_id) AS distinct_orders,\n       SUM(payment_value) AS total_payment_value\nFROM olist.order_payments\nWHERE payment_value > 0\nGROUP BY payment_type\nORDER BY total_payment_value DESC, payment_type ASC",
+    "category": "payment_analytics",
+    "difficulty": "basic",
+    "tables": [
+      "order_payments"
+    ]
+  },
+  {
+    "example_id": "RAG_E5",
+    "question": "Average delivery time by purchase month. Using olist.orders, report the average calendar days from purchase to customer delivery for each purchase\nmonth in 2018. Include only orders with status 'delivered' and a populated order_delivered_customer_date.\nReturn purchase_month, delivered_orders_with_date, and avg_delivery_days. Sort chronologically.",
+    "sql": "SELECT DATE_FORMAT(order_purchase_timestamp, '%Y-%m') AS purchase_month,\n       COUNT(*) AS delivered_orders_with_date,\n       AVG(DATEDIFF(order_delivered_customer_date, order_purchase_timestamp)) AS avg_delivery_days\nFROM olist.orders\nWHERE order_status = 'delivered'\n  AND order_delivered_customer_date IS NOT NULL\n  AND order_purchase_timestamp >= '2018-01-01'\n  AND order_purchase_timestamp < '2019-01-01'\nGROUP BY purchase_month\nORDER BY purchase_month",
+    "category": "delivery_analytics",
+    "difficulty": "basic",
+    "tables": [
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_M1",
+    "question": "States with above-average order value. Using olist.orders, olist.customers, and olist.order_items, find states whose average order value exceeded\nthe overall average for delivered orders placed in January 2018. Use orders with a matching customer record\nand at least one item row. An order’s value is the sum of price + freight_value. Give each order equal\nweight in the overall average and compare averages before rounding. Return customer_state, delivered_orders\n, state_avg_order_value, and overall_avg_order_value. Sort by state average descending.",
+    "sql": "WITH order_values AS (\n    SELECT o.order_id, c.customer_state,\n           SUM(oi.price + oi.freight_value) AS order_value\n    FROM olist.orders o\n    JOIN olist.customers c ON c.customer_id = o.customer_id\n    JOIN olist.order_items oi ON oi.order_id = o.order_id\n    WHERE o.order_status = 'delivered'\n      AND o.order_purchase_timestamp >= '2018-01-01'\n      AND o.order_purchase_timestamp < '2018-02-01'\n    GROUP BY o.order_id, c.customer_state\n), state_averages AS (\n    SELECT customer_state, COUNT(*) AS delivered_orders,\n           AVG(order_value) AS state_avg_order_value\n    FROM order_values\n    GROUP BY customer_state\n), overall_average AS (\n    SELECT AVG(order_value) AS overall_avg_order_value\n    FROM order_values\n)\nSELECT s.customer_state, s.delivered_orders,\n       s.state_avg_order_value, a.overall_avg_order_value\nFROM state_averages s\nCROSS JOIN overall_average a\nWHERE s.state_avg_order_value > a.overall_avg_order_value\nORDER BY s.state_avg_order_value DESC, s.customer_state ASC",
+    "category": "sales_analytics",
+    "difficulty": "intermediate",
+    "tables": [
+      "customers",
+      "order_items",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_M2",
+    "question": "Top seller in each month. Using olist.orders and olist.order_items, find the top seller by merchandise sales in each 2018 purchase\nmonth with qualifying sales. Include only delivered orders. Merchandise sales are the sum of item price\nattributed to each item’s seller_id. Break ties by choosing the smaller seller_id. Return purchase_month,\nseller_id, merchandise_sales, and distinct_orders. Sort chronologically.",
+    "sql": "WITH seller_sales AS (\n    SELECT DATE_FORMAT(o.order_purchase_timestamp, '%Y-%m') AS purchase_month,\n           oi.seller_id, SUM(oi.price) AS merchandise_sales,\n           COUNT(DISTINCT o.order_id) AS distinct_orders\n    FROM olist.orders o\n    JOIN olist.order_items oi ON oi.order_id = o.order_id\n    WHERE o.order_status = 'delivered'\n      AND o.order_purchase_timestamp >= '2018-01-01'\n      AND o.order_purchase_timestamp < '2019-01-01'\n    GROUP BY purchase_month, oi.seller_id\n), ranked AS (\n    SELECT seller_sales.*,\n           ROW_NUMBER() OVER (PARTITION BY purchase_month\n                              ORDER BY merchandise_sales DESC, seller_id ASC) AS seller_rank\n    FROM seller_sales\n)\nSELECT purchase_month, seller_id, merchandise_sales, distinct_orders\nFROM ranked\nWHERE seller_rank = 1\nORDER BY purchase_month",
+    "category": "seller_analytics",
+    "difficulty": "intermediate",
+    "tables": [
+      "order_items",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_M3",
+    "question": "States with zero orders. Using olist.customers and olist.orders, report delivered orders placed in July 2018 for every\nnon-NULL state listed in customers. Keep states with zero qualifying orders. Return customer_state\nand delivered_orders.\nSort by delivered orders descending, then by state.",
+    "sql": "SELECT c.customer_state, COUNT(o.order_id) AS delivered_orders\nFROM olist.customers AS c\nLEFT JOIN olist.orders AS o\n    ON o.customer_id = c.customer_id\n   AND o.order_status = 'delivered'\n   AND o.order_purchase_timestamp >= '2018-07-01'\n   AND o.order_purchase_timestamp < '2018-08-01'\nWHERE c.customer_state IS NOT NULL\nGROUP BY c.customer_state\nORDER BY delivered_orders DESC, c.customer_state ASC",
+    "category": "order_analytics",
+    "difficulty": "intermediate",
+    "tables": [
+      "customers",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_M4",
+    "question": "Split-payment orders. Using olist.orders and olist.order_payments, report one row per 2018 purchase month with delivered orders.\nA split-payment order has at least two distinct payment types with positive payment_value.\nInclude delivered orders with no payment rows in the denominator. Return purchase_month,\ndelivered_orders, split_payment_orders, and split_payment_pct. Sort chronologically.",
+    "sql": "WITH split_orders AS (\n    SELECT order_id\n    FROM olist.order_payments\n    WHERE payment_value > 0\n    GROUP BY order_id\n    HAVING COUNT(DISTINCT payment_type) >= 2\n)\nSELECT DATE_FORMAT(o.order_purchase_timestamp, '%Y-%m') AS purchase_month,\n       COUNT(*) AS delivered_orders,\n       COUNT(s.order_id) AS split_payment_orders,\n       ROUND(100.0 * COUNT(s.order_id) / COUNT(*), 2) AS split_payment_pct\nFROM olist.orders o\nLEFT JOIN split_orders s ON s.order_id = o.order_id\nWHERE o.order_status = 'delivered'\n  AND o.order_purchase_timestamp >= '2018-01-01'\n  AND o.order_purchase_timestamp < '2019-01-01'\nGROUP BY purchase_month\nORDER BY purchase_month",
+    "category": "payment_analytics",
+    "difficulty": "intermediate",
+    "tables": [
+      "order_payments",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_M5",
+    "question": "First and latest delivered order in 2018. Using olist.customers and olist.orders, return one row per person with at least two delivered orders\nplaced in 2018. Return customer_unique_id, first_order_id, first_purchase_timestamp, latest_order_id,\nand latest_purchase_timestamp. Use purchase timestamp to determine first and latest. If timestamps tie at\neither end, pick the smaller order_id for that end. Sort by customer ID.",
+    "sql": "WITH ranked AS (\n    SELECT c.customer_unique_id, o.order_id, o.order_purchase_timestamp,\n           COUNT(*) OVER (PARTITION BY c.customer_unique_id) AS delivered_count,\n           ROW_NUMBER() OVER (PARTITION BY c.customer_unique_id\n                              ORDER BY o.order_purchase_timestamp ASC, o.order_id ASC) AS first_rank,\n           ROW_NUMBER() OVER (PARTITION BY c.customer_unique_id\n                              ORDER BY o.order_purchase_timestamp DESC, o.order_id ASC) AS latest_rank\n    FROM olist.customers c\n    JOIN olist.orders o ON o.customer_id = c.customer_id\n    WHERE o.order_status = 'delivered'\n      AND o.order_purchase_timestamp >= '2018-01-01'\n      AND o.order_purchase_timestamp < '2019-01-01'\n)\nSELECT customer_unique_id,\n       MAX(CASE WHEN first_rank = 1 THEN order_id END) AS first_order_id,\n       MAX(CASE WHEN first_rank = 1 THEN order_purchase_timestamp END) AS first_purchase_timestamp,\n       MAX(CASE WHEN latest_rank = 1 THEN order_id END) AS latest_order_id,\n       MAX(CASE WHEN latest_rank = 1 THEN order_purchase_timestamp END) AS latest_purchase_timestamp\nFROM ranked\nWHERE delivered_count >= 2\nGROUP BY customer_unique_id\nORDER BY customer_unique_id",
+    "category": "customer_analytics",
+    "difficulty": "intermediate",
+    "tables": [
+      "customers",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_H1",
+    "question": "First-purchase cohort conversion. Using olist.customers and olist.orders, group customers by the month of their first delivered purchase\nacross all available history. Report cohorts from January through June 2018 with at least one customer.\nA customer converts if their second delivered purchase occurs 0 to 30 calendar days after their first,\ninclusive. Sequence by purchase timestamp, then order_id ascending. Include customers with only one delivered\norder in the cohort size. Return cohort_month, cohort_customers, converted_customers, and conversion_pct.\nSort chronologically.",
+    "sql": "WITH ranked_orders AS (\n    SELECT c.customer_unique_id, o.order_purchase_timestamp,\n           ROW_NUMBER() OVER (PARTITION BY c.customer_unique_id\n                              ORDER BY o.order_purchase_timestamp, o.order_id) AS purchase_rank\n    FROM olist.customers c\n    JOIN olist.orders o ON o.customer_id = c.customer_id\n    WHERE o.order_status = 'delivered'\n), first_two AS (\n    SELECT customer_unique_id,\n           MAX(CASE WHEN purchase_rank = 1 THEN order_purchase_timestamp END) AS first_purchase,\n           MAX(CASE WHEN purchase_rank = 2 THEN order_purchase_timestamp END) AS second_purchase\n    FROM ranked_orders\n    WHERE purchase_rank <= 2\n    GROUP BY customer_unique_id\n), cohort_data AS (\n    SELECT DATE_FORMAT(first_purchase, '%Y-%m') AS cohort_month,\n           CASE WHEN DATEDIFF(second_purchase, first_purchase) BETWEEN 0 AND 30\n                THEN 1 ELSE 0 END AS converted\n    FROM first_two\n    WHERE first_purchase >= '2018-01-01'\n      AND first_purchase < '2018-07-01'\n)\nSELECT cohort_month, COUNT(*) AS cohort_customers,\n       SUM(converted) AS converted_customers,\n       ROUND(100.0 * SUM(converted) / COUNT(*), 2) AS conversion_pct\nFROM cohort_data\nGROUP BY cohort_month\nORDER BY cohort_month",
+    "category": "cohort_analysis",
+    "difficulty": "advanced",
+    "tables": [
+      "customers",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_H2",
+    "question": "Consecutive months with declining sales. Using olist.orders and olist.order_items, find every stretch of at least two consecutive monthly declines\nwhere the declining months fall in 2018. Monthly sales are the sum of item price for delivered orders placed\nthat month. Compare January with December 2017. A decline qualifies when both calendar months have sales\nrecords and current sales are strictly lower. Equal sales or a missing month breaks the stretch. Return\nfirst_decline_month, last_decline_month, and consecutive_declines, sorted chronologically. If February\nis below January and March is below February, the stretch is February through March with two declines.",
+    "sql": "WITH monthly_sales AS (\n    SELECT CAST(DATE_FORMAT(o.order_purchase_timestamp, '%Y-%m-01') AS DATE) AS month_start,\n           SUM(oi.price) AS sales\n    FROM olist.orders o\n    JOIN olist.order_items oi ON oi.order_id = o.order_id\n    WHERE o.order_status = 'delivered'\n      AND o.order_purchase_timestamp >= '2017-12-01'\n      AND o.order_purchase_timestamp < '2019-01-01'\n    GROUP BY month_start\n), comparisons AS (\n    SELECT month_start, sales,\n           LAG(month_start) OVER (ORDER BY month_start) AS previous_month,\n           LAG(sales) OVER (ORDER BY month_start) AS previous_sales\n    FROM monthly_sales\n), declines AS (\n    SELECT month_start\n    FROM comparisons\n    WHERE month_start >= '2018-01-01'\n      AND month_start = DATE_ADD(previous_month, INTERVAL 1 MONTH)\n      AND sales < previous_sales\n), islands AS (\n    SELECT month_start,\n           YEAR(month_start) * 12 + MONTH(month_start)\n             - CAST(ROW_NUMBER() OVER (ORDER BY month_start) AS SIGNED) AS streak_id\n    FROM declines\n)\nSELECT DATE_FORMAT(MIN(month_start), '%Y-%m') AS first_decline_month,\n       DATE_FORMAT(MAX(month_start), '%Y-%m') AS last_decline_month,\n       COUNT(*) AS consecutive_declines\nFROM islands\nGROUP BY streak_id\nHAVING COUNT(*) >= 2\nORDER BY first_decline_month",
+    "category": "sales_growth",
+    "difficulty": "advanced",
+    "tables": [
+      "order_items",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_H3",
+    "question": "Monthly reconciliation scorecard. Using olist.orders, olist.order_items, and olist.order_payments, report one row per 2018 purchase month\nwith delivered orders. Compare each order’s sum of price + freight_value with its sum of payment_value.\nAssign each order to exactly one category.\n\n| Category | Rule |\n|---|---|\n| missing_detail_orders | No item rows, no payment rows, or both |\n| matched_orders | Both sides have rows and the absolute difference is at most R$0.01 |\n| mismatched_orders | Both sides have rows and the absolute difference exceeds R$0.01 |\n\nTreat NULL monetary values in existing detail rows as zero. Return purchase_month, delivered_orders, and the three category counts. Sort chronologically.",
+    "sql": "WITH item_totals AS (\n    SELECT order_id,\n           SUM(COALESCE(price, 0) + COALESCE(freight_value, 0)) AS expected_amount\n    FROM olist.order_items\n    GROUP BY order_id\n), payment_totals AS (\n    SELECT order_id, SUM(COALESCE(payment_value, 0)) AS actual_amount\n    FROM olist.order_payments\n    GROUP BY order_id\n), classified AS (\n    SELECT DATE_FORMAT(o.order_purchase_timestamp, '%Y-%m') AS purchase_month,\n           CASE\n               WHEN i.order_id IS NULL OR p.order_id IS NULL THEN 'missing'\n               WHEN ABS(i.expected_amount - p.actual_amount) <= 0.01 THEN 'matched'\n               ELSE 'mismatched'\n           END AS reconciliation_status\n    FROM olist.orders o\n    LEFT JOIN item_totals i ON i.order_id = o.order_id\n    LEFT JOIN payment_totals p ON p.order_id = o.order_id\n    WHERE o.order_status = 'delivered'\n      AND o.order_purchase_timestamp >= '2018-01-01'\n      AND o.order_purchase_timestamp < '2019-01-01'\n)\nSELECT purchase_month, COUNT(*) AS delivered_orders,\n       SUM(CASE WHEN reconciliation_status = 'missing' THEN 1 ELSE 0 END) AS missing_detail_orders,\n       SUM(CASE WHEN reconciliation_status = 'matched' THEN 1 ELSE 0 END) AS matched_orders,\n       SUM(CASE WHEN reconciliation_status = 'mismatched' THEN 1 ELSE 0 END) AS mismatched_orders\nFROM classified\nGROUP BY purchase_month\nORDER BY purchase_month",
+    "category": "financial_reconciliation",
+    "difficulty": "advanced",
+    "tables": [
+      "order_items",
+      "order_payments",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_H4",
+    "question": "New, retained, and reactivated customers. Using olist.customers and olist.orders, classify every customer with a delivered purchase in each 2018 purchase month. Use all available history to determine their category.\n\n| Category | Rule |\n|---|---|\n| new_customers | Their first delivered purchase was in the reporting month |\n| retained_customers | They also made a delivered purchase in the immediately preceding calendar month |\n| reactivated_customers | They bought in an earlier month, with zero delivered purchases in the immediately preceding month |\n\nReturn purchase_month, active_customers, and the three category counts. Count each person once per reporting month. Show all 12 months, including months with zero customers, and sort chronologically.",
+    "sql": "WITH RECURSIVE months AS (\n    SELECT CAST('2018-01-01' AS DATE) AS month_start\n    UNION ALL\n    SELECT DATE_ADD(month_start, INTERVAL 1 MONTH)\n    FROM months\n    WHERE month_start < '2018-12-01'\n), customer_months AS (\n    SELECT DISTINCT c.customer_unique_id,\n           CAST(DATE_FORMAT(o.order_purchase_timestamp, '%Y-%m-01') AS DATE) AS month_start\n    FROM olist.customers c\n    JOIN olist.orders o ON o.customer_id = c.customer_id\n    WHERE o.order_status = 'delivered'\n      AND o.order_purchase_timestamp < '2019-01-01'\n), purchase_history AS (\n    SELECT customer_unique_id, month_start,\n           MIN(month_start) OVER (PARTITION BY customer_unique_id) AS first_month,\n           LAG(month_start) OVER (PARTITION BY customer_unique_id ORDER BY month_start) AS previous_month\n    FROM customer_months\n), monthly_counts AS (\n    SELECT month_start, COUNT(*) AS active_customers,\n           SUM(CASE WHEN month_start = first_month THEN 1 ELSE 0 END) AS new_customers,\n           SUM(CASE WHEN month_start <> first_month\n                     AND previous_month = DATE_SUB(month_start, INTERVAL 1 MONTH)\n                    THEN 1 ELSE 0 END) AS retained_customers,\n           SUM(CASE WHEN month_start > first_month\n                     AND previous_month < DATE_SUB(month_start, INTERVAL 1 MONTH)\n                    THEN 1 ELSE 0 END) AS reactivated_customers\n    FROM purchase_history\n    WHERE month_start >= '2018-01-01'\n    GROUP BY month_start\n)\nSELECT DATE_FORMAT(m.month_start, '%Y-%m') AS purchase_month,\n       COALESCE(c.active_customers, 0) AS active_customers,\n       COALESCE(c.new_customers, 0) AS new_customers,\n       COALESCE(c.retained_customers, 0) AS retained_customers,\n       COALESCE(c.reactivated_customers, 0) AS reactivated_customers\nFROM months m\nLEFT JOIN monthly_counts c ON c.month_start = m.month_start\nORDER BY m.month_start",
+    "category": "customer_retention",
+    "difficulty": "advanced",
+    "tables": [
+      "customers",
+      "orders"
+    ]
+  },
+  {
+    "example_id": "RAG_H5",
+    "question": "Smallest seller group contributing at least 80% of sales. Using olist.orders and olist.order_items, find the smallest group of top sellers that together contributed at least 80% of each month’s merchandise sales in 2018. Include only delivered orders and use price excluding freight. Rank sellers with positive monthly sales by sales descending, then by seller_id ascending. Include the seller whose addition first reaches or exceeds 80%. Determine the cutoff before rounding.\nReturn purchase_month, seller_id, seller_rank, seller_sales, and cumulative_sales_pct. Show only sellers in the qualifying group and sort by purchase month, then seller rank.",
+    "sql": "WITH seller_sales AS (\n    SELECT DATE_FORMAT(o.order_purchase_timestamp, '%Y-%m') AS purchase_month,\n           oi.seller_id, SUM(oi.price) AS seller_sales\n    FROM olist.orders o\n    JOIN olist.order_items oi ON oi.order_id = o.order_id\n    WHERE o.order_status = 'delivered'\n      AND o.order_purchase_timestamp >= '2018-01-01'\n      AND o.order_purchase_timestamp < '2019-01-01'\n    GROUP BY purchase_month, oi.seller_id\n), month_totals AS (\n    SELECT purchase_month, SUM(seller_sales) AS month_sales\n    FROM seller_sales\n    GROUP BY purchase_month\n), ranked AS (\n    SELECT s.purchase_month, s.seller_id, s.seller_sales, t.month_sales,\n           ROW_NUMBER() OVER (\n               PARTITION BY s.purchase_month ORDER BY s.seller_sales DESC, s.seller_id ASC\n           ) AS seller_rank,\n           SUM(s.seller_sales) OVER (\n               PARTITION BY s.purchase_month ORDER BY s.seller_sales DESC, s.seller_id ASC\n               ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW\n           ) AS cumulative_sales\n    FROM seller_sales s\n    JOIN month_totals t ON t.purchase_month = s.purchase_month\n    WHERE s.seller_sales > 0 AND t.month_sales > 0\n)\nSELECT purchase_month, seller_id, seller_rank, seller_sales,\n       ROUND(100.0 * cumulative_sales / month_sales, 2) AS cumulative_sales_pct\nFROM ranked\nWHERE cumulative_sales - seller_sales < 0.80 * month_sales\nORDER BY purchase_month, seller_rank",
+    "category": "seller_analytics",
+    "difficulty": "advanced",
+    "tables": [
+      "order_items",
+      "orders"
+    ]
+  }
+]
