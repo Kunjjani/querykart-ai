@@ -5,7 +5,9 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-STATE_PATH = Path(__file__).resolve().parent.parent / '.querykart' / 'quota.sqlite3'
+APP_ROOT = Path(__file__).resolve().parent.parent
+# This patch is for the sibling querykart-app worktree only.
+STATE_PATH = APP_ROOT.parent / 'querykart-ai' / '.querykart' / 'quota.sqlite3' 
 DAILY_BUDGET = 10
 MIN_INTERVAL = 20
 
@@ -14,12 +16,15 @@ class LocalQuotaExceeded(Exception):
 
 class RateLimiter:
     def __init__(self, path=STATE_PATH, budget=DAILY_BUDGET, interval=MIN_INTERVAL):
-        self.path = Path(path)
+        self.path = Path(path).resolve()
+        self._shared_default = self.path == STATE_PATH.resolve()
         self.budget = budget
         self.interval = interval
 
     def reserve(self):
         """Charge before sending; failed requests count conservatively."""
+        if self._shared_default and not self.path.is_file():
+            raise RuntimeError("Shared baseline quota database is missing; API request blocked.")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         while True:
             with sqlite3.connect(self.path, timeout=30) as db:

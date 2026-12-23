@@ -1,4 +1,4 @@
-import os,time
+import os,time,json,re
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
@@ -12,10 +12,33 @@ load_dotenv()
 class RAGContextError(RuntimeError):
     """Local RAG preparation failed before any generation request."""
 
+def build_retrieval_question(question, conversation_context=""):
+    """Conservative heuristic: enrich only apparent follow-ups, not new topics."""
+    if not conversation_context:
+        return question
+    history = json.loads(conversation_context)
+    if not isinstance(history, list) or not all(
+        isinstance(turn, dict) and isinstance(turn.get("previous_question"), str)
+        for turn in history
+    ):
+        raise ValueError("Invalid conversation context.")
+    follow_up = re.match(
+        r"^(?:what about\b|how about\b|and\b|only\b|instead\b|include\b|exclude\b|"
+        r"show (?:it|them|that|the same)\b|break (?:it|that)\b|"
+        r"(?:for|in) (?:19|20)\d{2}\b)", question.strip(), re.I
+    )
+    if not follow_up or not history:
+        return question
+    # Retain the nearest independent question and intervening follow-ups.
+    # Use questions, not raw SQL, in the embedding input.
+    prior = [turn["previous_question"] for turn in history]
+    return "Previous questions: " + " | ".join(prior[-3:]) + " | Current question: " + question
+
+
 def generate_sql(
     user_question,
     return_metadata=False,
-    *, use_rag=False
+    *, use_rag=False, conversation_context=""
 ):
 
     start_time = time.perf_counter()
@@ -25,6 +48,11 @@ def generate_sql(
 
     if not user_question.strip():
         raise ValueError("User question cannot be empty.")
+
+    if not isinstance(conversation_context, str):
+        raise ValueError("Conversation context must be a string.")
+    if len(conversation_context) > 8000:
+        raise ValueError("Conversation context exceeds 8000 characters.")
 
     api_key = os.getenv("GEMINI_API_KEY")
     model_name = os.getenv("GEMINI_MODEL")
@@ -61,20 +89,27 @@ def generate_sql(
 
         prompt_start = time.perf_counter()
 
+        retrieval_question = build_retrieval_question(
+            user_question, conversation_context
+        )
         rag_result = None
         if use_rag:
             try:
                 # Lazy import keeps baseline usable without RAG dependencies.
                 from rag.context_builder import build_rag_context
-                rag_result = build_rag_context(user_question)
+                rag_result = build_rag_context(retrieval_question)
             except Exception as error:
                 raise RAGContextError(
                     f"RAG preparation failed: {type(error).__name__}"
                 ) from error
 
         context = rag_result["context"] if rag_result else ""
-        prompt = (build_sql_prompt(user_question, rag_context=context)
-                  if context else build_sql_prompt(user_question))
+        prompt_kwargs = {}
+        if context:
+            prompt_kwargs["rag_context"] = context
+        if conversation_context:
+            prompt_kwargs["conversation_context"] = conversation_context
+        prompt = build_sql_prompt(user_question, **prompt_kwargs)
 
         prompt_time = (
             time.perf_counter() - prompt_start
@@ -223,6 +258,8 @@ def generate_sql(
             "cached_tokens": cached_tokens,
 
             "total_tokens": total_tokens,
+            "conversation_context_length": len(conversation_context),
+            "rag_retrieval_question": retrieval_question if use_rag else None,
             "rag_enabled": use_rag,
             "rag_retrieved_count": rag_result["retrieved_count"] if rag_result else 0,
             "rag_selected_count": rag_result["selected_count"] if rag_result else 0,
