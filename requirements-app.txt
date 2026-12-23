@@ -1,0 +1,2 @@
+# Install on top of the existing requirements-rag environment.
+streamlit>=1.40,<2
