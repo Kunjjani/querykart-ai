@@ -2,7 +2,7 @@ import json,os,argparse,hashlib,re,time,pandas as pd
 from pathlib import Path
 from datetime import datetime, timezone
 from dotenv import load_dotenv
-from llm.sql_generator import generate_sql
+from llm.sql_generator import generate_sql, RAGContextError
 from llm.rate_limiter import LocalQuotaExceeded, DAILY_BUDGET, MIN_INTERVAL
 from security.sql_validator import validate_sql
 from database.executor import execute_sql
@@ -45,7 +45,7 @@ def load_benchmark():
     return questions
 
 
-def configuration_fingerprint():
+def configuration_fingerprint(mode="without_rag"):
     """
     Prevent results from different configurations
     being mixed in the same evaluation run.
@@ -67,6 +67,16 @@ def configuration_fingerprint():
         "requirements.txt"
     ]
 
+    if mode not in {"without_rag", "with_rag"}:
+        raise ValueError("Invalid evaluation mode.")
+
+    if mode == "with_rag":
+        files += [
+            "knowledge/rag_examples.json", "requirements-rag.txt",
+            "rag/embeddings.py", "rag/vector_store.py", "rag/ingest.py",
+            "rag/retriever.py", "rag/context_builder.py"
+        ]
+
     fingerprint = hashlib.sha256()
 
     settings = {
@@ -74,7 +84,7 @@ def configuration_fingerprint():
         "database": os.getenv("DB_NAME"),
         "host": os.getenv("DB_HOST"),
         "port": os.getenv("DB_PORT"),
-        "mode": "without_rag",
+        "mode": mode,
         "daily_budget": DAILY_BUDGET,
         "min_interval": MIN_INTERVAL
     }
@@ -95,6 +105,30 @@ def configuration_fingerprint():
         fingerprint.update(
             (ROOT / filename).read_bytes()
         )
+
+    if mode == "with_rag":
+        # Check the persistent index matches the source, and bind the run to
+        # its actual stored vectors, not just the JSON source file.
+        from rag.ingest import load_examples
+        from rag.vector_store import get_collection
+        examples = load_examples()
+        collection = get_collection()
+        stored = collection.get(include=["documents", "metadatas", "embeddings"])
+        source = {e["example_id"]: e for e in examples}
+        if set(stored["ids"]) != set(source) or len(stored["ids"]) != len(source):
+            raise ValueError("RAG index IDs differ from JSON. Reconcile the index before evaluation.")
+        for i in sorted(range(len(stored["ids"])), key=lambda i: stored["ids"][i]):
+            example_id = stored["ids"][i]
+            e = source[example_id]
+            m = stored["metadatas"][i]
+            if (stored["documents"][i] != e["question"] or
+                any(m.get(k) != e[k] for k in ("sql", "category", "difficulty")) or
+                json.loads(m["tables"]) != e["tables"] or
+                json.loads(m.get("business_rules", "[]")) != e.get("business_rules", [])):
+                raise ValueError(f"Stale RAG record: {example_id}. Re-ingest before evaluation.")
+            vector = stored["embeddings"][i]
+            fingerprint.update(json.dumps([example_id, list(map(float, vector))],
+                                          allow_nan=False).encode("utf-8"))
 
     return fingerprint.hexdigest()
 
@@ -190,9 +224,16 @@ def set_outcome(
     return result
 
 
-def evaluate_question(question):
+def evaluate_question(question, mode="without_rag"):
 
+    if mode not in {"without_rag", "with_rag"}:
+        raise ValueError("Invalid evaluation mode.")
     result = initialize_result(question)
+    result["rag_enabled"] = mode == "with_rag"
+    for field in ("rag_retrieved_count", "rag_selected_count", "rag_example_ids",
+                  "rag_similarity_scores", "rag_retrieval_time", "rag_context_length",
+                  "rag_min_similarity", "rag_top_k"):
+        result[field] = None
 
     behavior = question["expected_behavior"]
 
@@ -247,9 +288,12 @@ def evaluate_question(question):
 
             generation = generate_sql(
                 question["question"],
-                return_metadata=True
+                return_metadata=True,
+                **({"use_rag": True} if mode == "with_rag" else {})
             )
 
+        except RAGContextError:
+            raise
         except LocalQuotaExceeded as error:
             raise RateLimitExceeded(str(error)) from error
         except Exception as error:
@@ -266,7 +310,10 @@ def evaluate_question(question):
         result["generated_sql"] = generated_sql
         for field in ("model", "model_version", "prompt_length", "prompt_time",
                       "api_time", "generation_time", "input_tokens", "output_tokens",
-                      "thinking_tokens", "cached_tokens", "total_tokens"):
+                      "thinking_tokens", "cached_tokens", "total_tokens",
+                      "rag_retrieved_count", "rag_selected_count", "rag_example_ids",
+                      "rag_similarity_scores", "rag_retrieval_time", "rag_context_length",
+                      "rag_min_similarity", "rag_top_k"):
             result[field] = generation.get(field)
         if generated_sql.strip().upper() == "UNSUPPORTED_QUESTION":
             result["hallucination"] = False
@@ -623,6 +670,9 @@ def main():
     help="Delay between benchmark questions in seconds."
     )
 
+    parser.add_argument("--mode", choices=["without_rag", "with_rag"],
+                        default="without_rag")
+
     args = parser.parse_args()
 
     if not 0 <= args.delay <= 3600:
@@ -673,13 +723,13 @@ def main():
         run_directory / "checkpoint.json"
     )
 
-    fingerprint = configuration_fingerprint()
+    fingerprint = configuration_fingerprint(args.mode)
 
     manifest = {
 
         "run_id": args.run_id,
 
-        "mode": "without_rag",
+        "mode": args.mode,
 
         "model": os.getenv("GEMINI_MODEL"),
 
@@ -709,6 +759,8 @@ def main():
             checkpoint = json.load(file)
 
         saved_manifest = checkpoint["manifest"]
+        if saved_manifest.get("mode") != args.mode:
+            parser.error("Checkpoint mode differs. Use the original mode or a new run ID.")
 
         if (
             saved_manifest[
@@ -754,6 +806,7 @@ def main():
         pending = pending[:args.limit]
 
     print("\nRun ID:", args.run_id)
+    print("Mode:", args.mode)
     print("Model:", manifest["model"])
     print("Previously evaluated:", len(results))
     print("Questions in this batch:", len(pending))
@@ -773,7 +826,7 @@ def main():
 
             print(question["question"])
 
-            result = evaluate_question(question)
+            result = evaluate_question(question, mode=args.mode)
 
             results.append(result)
 
@@ -829,6 +882,10 @@ def main():
 
     except APIUnavailable as error:
         print("\nAPI unavailable or authorization failed:", error)
+        print("Completed results preserved; affected question remains pending.")
+
+    except RAGContextError as error:
+        print("\nLocal RAG preparation failed:", error)
         print("Completed results preserved; affected question remains pending.")
 
     except KeyboardInterrupt:

@@ -8,9 +8,14 @@ from llm.rate_limiter import RateLimiter, DAILY_BUDGET
 
 load_dotenv()
 
+
+class RAGContextError(RuntimeError):
+    """Local RAG preparation failed before any generation request."""
+
 def generate_sql(
     user_question,
-    return_metadata=False
+    return_metadata=False,
+    *, use_rag=False
 ):
 
     start_time = time.perf_counter()
@@ -56,7 +61,20 @@ def generate_sql(
 
         prompt_start = time.perf_counter()
 
-        prompt = build_sql_prompt(user_question)
+        rag_result = None
+        if use_rag:
+            try:
+                # Lazy import keeps baseline usable without RAG dependencies.
+                from rag.context_builder import build_rag_context
+                rag_result = build_rag_context(user_question)
+            except Exception as error:
+                raise RAGContextError(
+                    f"RAG preparation failed: {type(error).__name__}"
+                ) from error
+
+        context = rag_result["context"] if rag_result else ""
+        prompt = (build_sql_prompt(user_question, rag_context=context)
+                  if context else build_sql_prompt(user_question))
 
         prompt_time = (
             time.perf_counter() - prompt_start
@@ -204,7 +222,16 @@ def generate_sql(
 
             "cached_tokens": cached_tokens,
 
-            "total_tokens": total_tokens
+            "total_tokens": total_tokens,
+            "rag_enabled": use_rag,
+            "rag_retrieved_count": rag_result["retrieved_count"] if rag_result else 0,
+            "rag_selected_count": rag_result["selected_count"] if rag_result else 0,
+            "rag_example_ids": [e["example_id"] for e in rag_result["selected_examples"]] if rag_result else [],
+            "rag_similarity_scores": [e["similarity"] for e in rag_result["selected_examples"]] if rag_result else [],
+            "rag_retrieval_time": rag_result["retrieval_time"] if rag_result else 0.0,
+            "rag_context_length": len(context),
+            "rag_min_similarity": rag_result["min_similarity"] if rag_result else None,
+            "rag_top_k": rag_result["top_k"] if rag_result else None
         }
 
         print("\nToken Usage:")
