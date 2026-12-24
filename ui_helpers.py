@@ -1,5 +1,8 @@
 """UI-only helpers. No Gemini, MySQL or Streamlit dependency."""
 import pandas as pd
+from decimal import Decimal
+from numbers import Real
+import math
 
 
 def as_frame(data):
@@ -75,3 +78,30 @@ def demo_question(question, memory, use_memory=True):
     if use_memory:
         memory.add_turn(question, sql, len(frame))
     return result
+
+
+PAUSE_STATUSES = frozenset({"API_TIMEOUT", "API_UNAVAILABLE", "RATE_LIMIT", "API_AUTH_ERROR", "GENERATION_ERROR", "APP_ERROR"})
+
+
+def chart_frame(frame):
+    """Chart-only numeric conversion; preserve exact table and CSV values."""
+    plot = frame.copy()
+    for col in plot.columns:
+        values = plot[col].dropna()
+        if len(values) and any(isinstance(v, Decimal) for v in values) and all(
+            isinstance(v, (Decimal, Real)) and not isinstance(v, bool) for v in values
+        ):
+            def finite_float(v):
+                if pd.isna(v):
+                    return float("nan")
+                try:
+                    number = float(v)
+                    return number if math.isfinite(number) else float("nan")
+                except (ValueError, OverflowError):
+                    return float("nan")
+            plot[col] = plot[col].map(finite_float).astype(float)
+    return plot
+
+
+def should_pause_live(result):
+    return result.get("status") in PAUSE_STATUSES

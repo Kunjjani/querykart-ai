@@ -38,10 +38,11 @@ def build_retrieval_question(question, conversation_context=""):
 def generate_sql(
     user_question,
     return_metadata=False,
-    *, use_rag=False, conversation_context=""
+    *, use_rag=False, conversation_context="", progress=None
 ):
 
     start_time = time.perf_counter()
+    notify = progress or (lambda message: None)
 
     if not isinstance(user_question, str):
         raise ValueError("Question must be a string.")
@@ -68,10 +69,14 @@ def generate_sql(
         flush=True
     )
 
+    timeout_ms = int(os.getenv("GEMINI_HTTP_TIMEOUT_MS", "30000"))
+    if timeout_ms <= 0:
+        raise ValueError("GEMINI_HTTP_TIMEOUT_MS must be positive.")
+    notify("Initializing Gemini client…")
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=90000,
+            timeout=timeout_ms,
             retry_options=types.HttpRetryOptions(attempts=1)
         )
     )
@@ -87,6 +92,7 @@ def generate_sql(
             flush=True
         )
 
+        notify("Preparing schema, conversation and RAG context…")
         prompt_start = time.perf_counter()
 
         retrieval_question = build_retrieval_question(
@@ -131,17 +137,24 @@ def generate_sql(
             flush=True
         )
 
+        notify("Waiting for shared request budget…")
         used = RateLimiter().reserve()
         print(f"Local daily request budget: {used}/{DAILY_BUDGET}", flush=True)
         api_start = time.perf_counter()
 
-        response = client.models.generate_content(
-            model=model_name,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                temperature=0.1
+        notify("Waiting for Gemini response…")
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.1
+                )
             )
-        )
+        except Exception as error:
+            print(f"[FAILED] Gemini request after {time.perf_counter()-api_start:.2f}s: "
+                  f"{type(error).__name__}, code={getattr(error, 'code', None)}", flush=True)
+            raise
 
         api_time = time.perf_counter() - api_start
 
@@ -155,6 +168,7 @@ def generate_sql(
             flush=True
         )
 
+        notify("Processing generated SQL…")
         if not response.text:
             raise ValueError(
                 "Gemini returned an empty response."

@@ -1,7 +1,7 @@
 """QueryKart AI: session-scoped Streamlit interface."""
 import streamlit as st
 from conversation.memory import ConversationMemory
-from ui_helpers import as_frame, csv_bytes, demo_question, session_metrics
+from ui_helpers import as_frame, csv_bytes, demo_question, session_metrics, chart_frame, should_pause_live
 
 st.set_page_config(page_title='QueryKart AI', page_icon='📊', layout='wide')
 MAX_DISPLAY_TURNS = 20
@@ -12,6 +12,9 @@ def reset_chat():
     st.session_state.memory = ConversationMemory()
     st.session_state.next_turn_id = 0
     st.session_state.live_ack = False
+    st.session_state.pause_live = False
+    st.session_state.busy = False
+    st.session_state.show_pause_notice = False
 
 
 def memory_changed():
@@ -21,6 +24,12 @@ def memory_changed():
 
 if 'turns' not in st.session_state:
     reset_chat()
+
+# Apply failure pause before constructing the checkbox widget on this rerun.
+if st.session_state.get('pause_live', False):
+    st.session_state.live_ack = False
+    st.session_state.pause_live = False
+    st.session_state.show_pause_notice = True
 
 st.title('QueryKart AI')
 st.caption('Natural-language analytics • MySQL • optional RAG and conversation memory')
@@ -37,7 +46,9 @@ with st.sidebar:
     else:
         st.warning('Each submitted question may use one Gemini request. Live mode requires configured credentials, MySQL and an indexed RAG store if enabled.')
         st.checkbox('I understand — enable live requests', key='live_ack')
-    st.button('New chat / clear history', on_click=reset_chat, use_container_width=True)
+        if st.session_state.get('show_pause_notice') and not st.session_state.live_ack:
+            st.info('Live requests paused after a failure. Enable them explicitly to continue; previous successful history is retained.')
+    st.button('New chat / clear history', on_click=reset_chat, width="stretch")
     st.divider()
     metrics_box = st.container()
     st.caption('Memory: latest 5 successful turns. Display: latest 20 attempts. Turning memory off clears its context.')
@@ -51,6 +62,7 @@ else:
 def show_result(result, turn_id):
     if result.get('status') != 'SUCCESS':
         st.warning(result.get('message', 'Question could not be completed.'))
+        st.caption(f"Status: {result.get('status', 'UNKNOWN')}")
         return
     st.write(result.get('message', 'Query executed successfully.'))
     frame = as_frame(result.get('data'))
@@ -62,17 +74,18 @@ def show_result(result, turn_id):
     cols[1].metric('Time', f'{elapsed:.2f} s' if elapsed is not None else '—')
     tokens = result.get('total_tokens')
     cols[2].metric('Tokens', tokens if tokens is not None else '—')
-    st.dataframe(frame, use_container_width=True, hide_index=True)
+    st.dataframe(frame, width="stretch", hide_index=True)
     st.download_button('Download displayed rows (CSV)', csv_bytes(frame),
                        file_name=f'querykart_turn_{turn_id}.csv', mime='text/csv',
-                       key=f'csv_{turn_id}', disabled=frame.empty)
-    numeric = list(frame.select_dtypes(include='number').columns)
+                       key=f'csv_{turn_id}', disabled=frame.empty, on_click='ignore')
+    chart_data = chart_frame(frame)
+    numeric = list(chart_data.select_dtypes(include='number').columns)
     if len(frame) >= 2 and len(frame) <= 1000 and numeric and len(frame.columns) >= 2:
         with st.expander('Chart builder'):
             y = st.selectbox('Value', numeric, key=f'y_{turn_id}')
             x = st.selectbox('Category / time', [c for c in frame.columns if c != y], key=f'x_{turn_id}')
             chart = st.radio('Chart type', ['Bar', 'Line'], horizontal=True, key=f'chart_{turn_id}')
-            plot = frame[[x, y]].dropna()
+            plot = chart_data[[x, y]].dropna()
             if plot.empty or not plot[x].is_unique:
                 st.caption('Choose an axis with unique, non-empty values; no automatic aggregation is applied.')
             elif chart == 'Bar':
@@ -96,26 +109,39 @@ for turn in st.session_state.turns:
     with st.chat_message('assistant'):
         show_result(turn['result'], turn['id'])
 
-question = st.chat_input('Ask a business question', disabled=live and not st.session_state.live_ack)
-if question and question.strip():
-    with st.chat_message('user'):
-        st.write(question)
-    with st.chat_message('assistant'):
-        with st.spinner('Processing question…'):
-            if live:
+question = st.chat_input('Ask a business question', key='question_input',
+                         disabled=st.session_state.get('busy', False) or (live and not st.session_state.live_ack))
+if question and question.strip() and not st.session_state.get('busy', False) and (not live or st.session_state.live_ack):
+    st.session_state.busy = True
+    try:
+        with st.chat_message('user'):
+            st.write(question)
+        with st.chat_message('assistant'):
+            with st.status('Processing question…', expanded=True) as status:
+                def progress(message):
+                    status.update(label=message)
                 try:
-                    from services.chat_service import process_question
-                    result = process_question(question, st.session_state.memory,
-                                              use_rag=use_rag, use_memory=use_memory)
+                    if live:
+                        from services.chat_service import process_question
+                        result = process_question(question, st.session_state.memory,
+                                                  use_rag=use_rag, use_memory=use_memory,
+                                                  progress=progress)
+                    else:
+                        result = demo_question(question, st.session_state.memory, use_memory)
                 except Exception as exc:
                     result = {'status': 'APP_ERROR', 'message': f'Application request failed ({type(exc).__name__}). Check local configuration.'}
-            else:
-                result = demo_question(question, st.session_state.memory, use_memory)
-        turn_id = st.session_state.next_turn_id
-        st.session_state.next_turn_id += 1
-        st.session_state.turns.append({'id': turn_id, 'question': question, 'result': result})
-        st.session_state.turns = st.session_state.turns[-MAX_DISPLAY_TURNS:]
-        st.rerun()
+                ok = result.get('status') == 'SUCCESS'
+                status.update(label='Completed' if ok else 'Question not completed',
+                              state='complete' if ok else 'error', expanded=False)
+            turn_id = st.session_state.next_turn_id
+            st.session_state.next_turn_id += 1
+            st.session_state.turns.append({'id': turn_id, 'question': question, 'result': result})
+            st.session_state.turns = st.session_state.turns[-MAX_DISPLAY_TURNS:]
+            if live and should_pause_live(result):
+                st.session_state.pause_live = True
+    finally:
+        st.session_state.busy = False
+    st.rerun()
 
 with metrics_box:
     st.subheader('Recent chat metrics')
