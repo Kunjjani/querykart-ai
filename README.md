@@ -8,7 +8,7 @@ QueryKart AI converts plain-English business questions into MySQL queries, valid
 
 [Architecture and technical design](docs/ARCHITECTURE.md) · [Evaluation results](#evaluation) · [Run locally](#run-locally)
 
-> **Project status — 28 December 2026:** the local chatbot is functional, with 91 passing automated test methods and an initial successful three-turn live SQL-generation demonstration. Baseline evaluation is in progress (24 of 50 questions completed); the formal RAG evaluation and cloud deployment are pending. Reported accuracy is preliminary, not a production performance claim.
+> **Project status — 28 December 2026:** the local chatbot is functional, with a recorded 91-method regression pass, a subsequent expanded 97-method suite reported successful by the developer, a reported successful isolated offline installation, and an initial successful three-turn live SQL-generation demonstration. Baseline evaluation is in progress (24 of 50 questions completed); the formal RAG evaluation and cloud deployment are pending. Reported accuracy is preliminary, not a production performance claim.
 
 ## The business problem
 
@@ -28,6 +28,31 @@ QueryKart AI explores an alternative: an analytics interface with explicit busin
 | Reliability controls | Persistent SQLite request budget, configurable HTTP timeout, explicit API failure reporting and no automatic retries. |
 | Evaluation | 50-question benchmark with reference SQL, result comparison, security/unsupported scenarios, checkpoints and token/latency metrics. |
 | Offline demonstration | Synthetic sample conversations that do not require Gemini, MySQL or ChromaDB access. |
+
+
+## Application Demonstration
+
+The following screenshots demonstrate QueryKart AI's offline mode using synthetic data. No Gemini API calls or MySQL queries were executed. The SQL shown in the diagnostics panel is sample SQL, not live-generated output.
+
+### Application Overview
+
+![Application Overview](docs/screenshots/01_app_overview.png)
+
+### Natural Language Query and Results
+
+![Query Results](docs/screenshots/02_query_results.png)
+
+### SQL Transparency and Diagnostics
+
+![SQL Diagnostics](docs/screenshots/03_sql_diagnostics.png)
+
+### Conversational Follow-up
+
+![Conversation Memory](docs/screenshots/04_conversation.png)
+
+### Interactive Data Visualization
+
+![Data Visualization](docs/screenshots/05_visualization.png)
 
 ## Example conversation
 
@@ -74,7 +99,8 @@ flowchart TD
     RET --> P
     GEN --> P
     P --> Q[SQLite quota guard]
-    Q --> LLM[Gemini API]
+    Q -->|Reservation granted| GREQ[Generator sends API request]
+    GREQ --> LLM[Gemini API]
     LLM --> V{SQL validation}
     V -->|Approved| DB[(Read-only MySQL)]
     V -->|Rejected or unsupported| SVC
@@ -91,7 +117,7 @@ See [System Architecture](docs/ARCHITECTURE.md) for the component responsibiliti
 
 | Layer | Technology |
 | --- | --- |
-| Application | Python 3.10, Streamlit, pandas |
+| Application | Python 3.10, Streamlit 1.65.0, pandas |
 | Database | MySQL; Olist e-commerce data |
 | SQL generation | Google Gemini API (`google-genai` SDK); model selected through environment configuration |
 | Embeddings | Sentence Transformers, `sentence-transformers/all-MiniLM-L6-v2` (local CPU inference, 384 dimensions) |
@@ -130,7 +156,7 @@ querykart-app/
 ├── llm/
 │   ├── prompts.py                  # Schema, rules and reference context
 │   ├── sql_generator.py            # Gemini integration and diagnostics
-│   └── rate_limiter.py             # Shared persistent API budget
+│   └── rate_limiter.py             # Configurable persistent API budget
 ├── database/
 │   ├── connection.py              # MySQL connection
 │   ├── schema.py                  # Physical schema metadata
@@ -157,7 +183,9 @@ querykart-app/
 ├── requirements.txt
 ├── requirements-rag.txt
 ├── requirements-app.txt
-└── docs/ARCHITECTURE.md
+└── docs/
+    ├── ARCHITECTURE.md
+    └── screenshots/              # Five offline demo screenshots
 ```
 
 This is a functional overview of the chatbot branch; package initializers and development-only files are omitted. Historical evaluation branches intentionally contain different versions of some modules.
@@ -179,12 +207,11 @@ From the application repository root, for a new environment:
 ```powershell
 python -m venv .venv-rag
 & ".\.venv-rag\Scripts\Activate.ps1"
-python -m pip install -r requirements.txt
-python -m pip install -r requirements-rag.txt
-python -m pip install -r requirements-app.txt
+python -m pip install -r requirements-rag.txt -r requirements-app.txt
+python -m pip check
 ```
 
-If using the existing sibling worktree environment, activate `..\querykart-ai\.venv-rag\Scripts\Activate.ps1` instead; no reinstall is necessary. Check the resolved Streamlit version supports `width="stretch"` and `download_button(on_click="ignore")`. The current dependency manifest is not a complete lockfile.
+If using the existing sibling worktree environment, activate `..\querykart-ai\.venv-rag\Scripts\Activate.ps1` instead; no reinstall is necessary. The app requirement pins Streamlit 1.65.0. An isolated Windows installation and offline demo were reported successful on 28 December 2026; fresh live-mode execution and cross-platform installation remain unverified. The dependency manifests are not a complete cross-platform lockfile.
 
 ### 2. Try the offline demo first
 
@@ -203,7 +230,7 @@ Keep conversation memory enabled for the second question. The demo supports thes
 
 ### 3. Configure live mode (optional)
 
-Keep credentials in a local `.env` file ignored by Git. Use the repository's `.env.example` if present, or check `database/connection.py` for the exact database username/password variable names before configuring them.
+Keep credentials in a local `.env` file ignored by Git. Copy the tracked `.env.example` to `.env` for live use and replace placeholders locally. Never overwrite an existing configured `.env` or publish credentials.
 
 Known environment settings:
 
@@ -214,17 +241,20 @@ GEMINI_HTTP_TIMEOUT_MS=60000
 DB_HOST=localhost
 DB_PORT=3306
 DB_NAME=olist
+DB_USER=querykart_reader
+DB_PASSWORD=your_password_here
+QUERYKART_QUOTA_DB_PATH=
 ```
 
-Replace placeholders with local values and configure the database username/password variables required by `database/connection.py`. The model recorded in the evaluation logs is `gemini-3.6-flash`; model access depends on the API account. The stabilized app defaults to a 30,000 ms HTTP timeout; the optional 60,000 ms override can be used for slower responses. It is not a total end-to-end deadline.
+Replace placeholders with local values. Use a dedicated read-only database account. The model recorded in the evaluation logs is `gemini-3.6-flash`; model access depends on the API account. The stabilized app defaults to a 30,000 ms HTTP timeout; the optional 60,000 ms override can be used for slower responses. It is not a total end-to-end deadline.
 
-Verify that the application resolves the **existing shared quota database**:
+Verify the resolved quota path without reserving an API attempt:
 
 ```powershell
-python -c "from llm.rate_limiter import STATE_PATH; print(STATE_PATH); print('Exists:', STATE_PATH.is_file())"
+python -c "from llm.rate_limiter import RateLimiter; r=RateLimiter(); print('Quota path:',r.path); print('Exists:',r.path.is_file()); print('Budget:',r.budget); print('Interval:',r.interval)"
 ```
 
-The current implementation intentionally resolves the sibling path `../querykart-ai/.querykart/quota.sqlite3` and blocks live generation if the file is missing. It is designed for the existing two-worktree layout; a fresh live deployment requires deliberate quota-store initialization/configuration. Do not copy or reset an existing ledger to bypass the daily budget. See the [architecture operational notes](docs/ARCHITECTURE.md#local-worktree-layout-and-deployment).
+For a genuinely new standalone installation, leave `QUERYKART_QUOTA_DB_PATH` empty: the app initializes `.querykart/quota.sqlite3` on its first reservation. A missing local file before the first reservation is normal. For an existing shared quota domain, set `QUERYKART_QUOTA_DB_PATH` to the existing SQLite file (absolute path or relative to the application root). Explicitly configured files must already exist; missing files block reservation. In the development layout, use `../querykart-ai/.querykart/quota.sqlite3` to share the frozen baseline ledger. If an existing sibling ledger is detected and the setting is empty, the app requires explicit configuration rather than silently starting a second budget. Do not copy or reset an existing ledger to bypass the daily budget. See the [architecture operational notes](docs/ARCHITECTURE.md#local-worktree-layout-and-deployment).
 
 ### 4. Initialize the RAG index (optional for live mode)
 
@@ -313,12 +343,12 @@ Reports are written to `evaluation/results/<run-id>/` as `checkpoint.json`, `det
 
 ## Automated tests
 
-On the current chatbot branch, 91 automated test methods passed in the recorded regression run. The suites cover SQL policy, conversation memory, RAG retrieval/context, quota handling, API failure scenarios, chat orchestration and UI helpers. SQL validator tests exercise multiple safe/unsafe SQL cases within individual test methods.
+The recorded stabilization regression run passed 91 automated test methods. The standalone quota change removed one obsolete path-specific test and added seven isolated tests, yielding an expected 97-method suite. The developer reported the updated suite passed; the exact final test-count log has not been independently reviewed. The suites cover SQL policy, conversation memory, RAG retrieval/context, quota handling, API failure scenarios, chat orchestration and UI helpers. SQL validator tests exercise multiple safe/unsafe SQL cases within individual test methods.
 
 Run the same suite from the application worktree, after the local RAG collection is initialized:
 
 ```powershell
-python -m unittest tests.test_stabilization tests.test_chat_service tests.test_conversation_integration tests.test_memory tests.test_conversation_context tests.test_rag_integration tests.test_rate_limit tests.test_context_builder tests.test_sql_validator tests.test_ui_helpers tests.test_retriever -v
+python -m unittest tests.test_stabilization tests.test_chat_service tests.test_conversation_integration tests.test_memory tests.test_conversation_context tests.test_rag_integration tests.test_rate_limit tests.test_context_builder tests.test_sql_validator tests.test_ui_helpers tests.test_retriever tests.test_quota_configuration -v
 ```
 
 Provider calls are mocked in these tests; the retriever exercises the local model/index. This suite does not require live Gemini generation quota. Passing unit tests are not a substitute for benchmark result accuracy or a production security audit.
@@ -342,11 +372,14 @@ Provider calls are mocked in these tests; the retriever exercises the local mode
 - [ ] Complete remaining 26 baseline questions
 - [ ] Complete 50-question stateless RAG benchmark and paired comparison
 - [ ] Record reproducible dependency/data snapshots and finalize evaluation report
-- [ ] Replace worktree-specific quota path with a deployment-ready configuration
+- [x] Configurable local/shared quota path and isolated quota tests
+- [x] Fresh standalone offline installation (developer-reported)
+- [x] Offline demonstration screenshots
+- [ ] Publish and verify GitHub rendering; validate persistent quota storage for cloud hosting
 - [ ] Validate cloud deployment and document access controls
 
 ## Author and acknowledgement
 
 **Kunj Jani** — independent portfolio project exploring business analytics, SQL, applied generative AI and evaluation engineering.
 
-Repository: [Kunjjani/querykart-ai](https://github.com/Kunjjani/querykart-ai). Dataset credit: Olist, Brazilian E-Commerce Public Dataset. See the original dataset page for its terms of use. No license for the project code is asserted here until one is explicitly selected.
+Repository: [Kunjjani/querykart-ai](https://github.com/Kunjjani/querykart-ai). Dataset credit: Olist, Brazilian E-Commerce Public Dataset. See the original dataset page for its terms of use. See the repository’s [LICENSE](LICENSE) file for the applicable code license.

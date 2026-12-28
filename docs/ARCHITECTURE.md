@@ -10,7 +10,7 @@ QueryKart AI is a conversational natural-language-to-SQL application for a local
 
 The design deliberately separates generation, validation, execution, retrieval, conversation state and evaluation. It prioritizes auditable analytical logic, constrained database access and reproducible experiments over autonomous agents or unlimited query retries.
 
-**Implementation snapshot:** chatbot commit `5dbeb2c` (stabilization); baseline checkpoint `baseline_v3` at 24/50 completed questions. This document describes the local implementation, not an already deployed cloud service. Architectural hardening proposals are explicitly identified as future work.
+**Implementation snapshot:** chatbot commit `6c9e520` (screenshots), including `f78e497` (configurable quota storage) and `5dbeb2c` (stabilization); baseline checkpoint `baseline_v3` at 24/50 completed questions. This document describes the local implementation, not an already deployed cloud service. Architectural hardening proposals are explicitly identified as future work.
 
 ### Functional requirements
 
@@ -41,7 +41,7 @@ flowchart LR
         RAG[Local RAG pipeline]
         Chroma[(Persistent ChromaDB)]
         Know[Schema metadata and business knowledge]
-        Quota[(Shared SQLite quota ledger)]
+        Quota[(Configurable SQLite quota ledger)]
         Gate[SQL validator]
         Exec[SQL executor]
         DB[(Local MySQL: Olist)]
@@ -66,7 +66,8 @@ flowchart LR
         Exec --> Eval
         Eval --> Reports
     end
-    Quota -->|Reserved attempt| Gemini[External Gemini API]
+    Quota -->|Reservation outcome| Gen
+    Gen -->|After reservation| Gemini[External Gemini API]
     Gemini -->|Candidate SQL and usage metadata| Gen
     Gen --> Svc
     Gen --> Eval
@@ -98,7 +99,7 @@ The external model necessarily sees prompt text. A user could include personal d
 | Conversation context | `conversation/context_builder.py` | Serialize recent complete question/SQL pairs into bounded JSON for the model. |
 | Prompt builder | `llm/prompts.py` | Combine physical schema, dictionary, restrictions, reference examples, history and current question. |
 | SQL generator | `llm/sql_generator.py` | Optional RAG, context-aware retrieval query, quota reservation, Gemini request, SQL cleanup and token/time metadata. |
-| Quota guard | `llm/rate_limiter.py` | SQLite-backed attempt reservation and minimum spacing; shared across the two active worktrees. |
+| Quota guard | `llm/rate_limiter.py` | SQLite-backed attempt reservation and minimum spacing; configurable standalone or shared ledger. |
 | Embedding model | `rag/embeddings.py` | Lazily load/cache local MiniLM; produce normalized 384-dimensional vectors. |
 | Vector store | `rag/vector_store.py` | Persistent ChromaDB collection with cosine similarity. |
 | Ingestion | `rag/ingest.py` | Load curated JSON, embed questions, upsert vectors and metadata. |
@@ -282,9 +283,35 @@ The benchmark runner may execute trusted hand-authored reference SQL for answera
 
 ## 9. Reliability, rate limiting and observability
 
-### 9.1 Shared request budget
+### 9.1 Configurable request budget
 
 The `RateLimiter` uses SQLite transactions to reserve an attempt before sending it to Gemini. It stores the reservation day and timestamp, uses `America/Los_Angeles` for the local quota-day boundary, enforces 10 attempts per day and a 20-second minimum interval between reservations. Attempts are charged conservatively even if the API later fails. The guard prevents competing local worktrees from allocating separate budgets when they share the same ledger. The ledger does not track requests made outside the application/benchmark, nor does it establish the provider's true remaining quota.
+
+Quota path resolution on the application branch is handled by `RateLimiter()`:
+
+| Configuration | Resolution and behavior |
+| --- | --- |
+| Empty `QUERYKART_QUOTA_DB_PATH`, no sibling ledger | Use application-local `.querykart/quota.sqlite3`; initialize on first reservation. |
+| Explicit absolute or application-root-relative path | Use the configured existing SQLite file. |
+| Explicit configured file missing | Block reservation; do not create a replacement ledger. |
+| Empty setting with an existing distinct sibling ledger | Raise a configuration error; require an explicit shared path. |
+| Explicit constructor path for tests | Allow isolated temporary databases without using the real ledger. |
+
+The application loads its local `.env` via python-dotenv. An environment variable already set in the process takes precedence. The configuration is resolved when the limiter is constructed; the old application `STATE_PATH` constant is no longer exposed. These controls protect the established local layout, not every possible duplicate quota domain. Operators using the same API quota across installations must deliberately share state. The frozen baseline implementation is unchanged.
+
+```mermaid
+flowchart TD
+    Start[RateLimiter initialization] --> Config{Explicit environment path?}
+    Config -->|Yes| Resolve[Resolve configured path]
+    Resolve --> Exists{File exists at reservation?}
+    Exists -->|No| Block[Block request]
+    Exists -->|Yes| Ledger[(Existing ledger)]
+    Config -->|No| Sibling{Distinct sibling ledger exists?}
+    Sibling -->|Yes| Block
+    Sibling -->|No| Local[(Local ledger initialized on reservation)]
+    Ledger --> Reserve[Transactional quota and spacing checks]
+    Local --> Reserve
+```
 
 The Gemini SDK is configured for one attempt (`HttpRetryOptions(attempts=1)`), with no automatic model fallback. The stabilized application has an optional `GEMINI_HTTP_TIMEOUT_MS` setting, default 30,000 ms; 60,000 ms is a suggested override for slower queries. The frozen baseline uses its original 90,000 ms configuration. Longer client waiting cannot eliminate server-originated HTTP 503/504 failures.
 
@@ -392,19 +419,20 @@ Completed cases: 15 basic, nine intermediate, zero advanced, zero security/unsup
 
 ### 10.4 Testing strategy
 
-The recorded 91-method regression suite passed after stabilization. Coverage includes:
+The recorded 91-method regression suite passed after stabilization. The later quota configuration change removed one obsolete hardcoded-path test and added seven temporary-database tests. The updated suite is expected to contain 97 methods and was reported successful by the developer; the exact final test-count log has not been independently reviewed. The updated suite composition is:
 
-| Test suite | Passed methods |
+| Test suite | Expected methods in updated suite |
 | --- | ---: |
 | Memory and conversation context | 21 |
-| Chat service and conversation integration | 19 |
+| Chat service and conversation integration | 18 |
 | RAG integration, retriever and context builder | 27 |
 | Quota and SQL validator | 9 |
 | UI helpers | 8 |
 | Stabilization | 7 |
-| **Total** | **91** |
+| Standalone/shared quota configuration | 7 |
+| **Total** | **97** |
 
-The tests include mocked API failures/timeouts and local ChromaDB retrieval. The SQL validator's two test methods cover multiple individual safe/unsafe cases. No live Gemini generation calls are required for this suite. Live chart rendering/failure behavior and broad conversational quality still merit separate end-to-end checks.
+The quota-specific tests cover standalone path and initialization, explicit shared and relative paths, missing configured storage, sibling-ledger detection and preservation of existing usage. They use temporary databases. The tests include mocked API failures/timeouts and local ChromaDB retrieval. The SQL validator's two test methods cover multiple individual safe/unsafe cases. No live Gemini generation calls are required for this suite. Live chart rendering/failure behavior and broad conversational quality still merit separate end-to-end checks.
 
 ## 11. Local worktree layout and deployment
 
@@ -432,16 +460,16 @@ QueryKart-ai/                         # Local parent directory
 | --- | --- | --- |
 | `baseline-v3` | Frozen without-RAG checkpoint-compatible source | `1427d12` |
 | `feature/rag-integration` | Optional RAG, stateless evaluator mode | `d835f03` |
-| `feature/conversational-chatbot` | Chat service, UI, stabilization | `5dbeb2c` |
+| `feature/conversational-chatbot` | Chat service, UI, stabilization, portable quota configuration and screenshots | `6c9e520` |
 
 The documentation can be added on the application branch without modifying benchmark-fingerprinted files. Branches above refer to local development history, not confirmed remote availability. The baseline's original raw line endings must remain unchanged for the current checkpoint. Do not use `git reset --hard`, `git clean` or broad file restoration to recover a fingerprint without backing up results and investigating actual differences.
 
 ### Operational notes
 
-- From the application worktree, the shared quota path is currently hard-coded to the sibling `querykart-ai/.querykart/quota.sqlite3`. The app fails closed when this database is missing. It does not automatically initialize a second quota store. The original baseline code uses its local `.querykart` path; both resolve to the same file in the established layout.
-- For a new installation, offline demo mode does not depend on this quota file. Live use requires a deliberately provisioned single ledger and appropriate directory layout; initialize a new empty ledger only for a genuinely new quota domain, not to replace existing usage history. The current app has no portable quota-path environment override. A configurable absolute path and documented initialization/migration procedure are recommended before distribution.
+- In the established two-worktree setup, configure `QUERYKART_QUOTA_DB_PATH=../querykart-ai/.querykart/quota.sqlite3` in the application `.env` (or use an absolute path). The original baseline uses its own local `.querykart` path; both therefore resolve to the same existing ledger. Never reset or copy the ledger to circumvent limits.
+- For a new standalone installation with a genuinely new quota domain, leave `QUERYKART_QUOTA_DB_PATH` empty. Local quota storage initializes on first reservation. Offline mode bypasses quota, Gemini, MySQL and retrieval. Existing configured shared files must be present; a detected sibling ledger requires explicit configuration. See Section 9.1 for resolution rules. Cloud hosting still needs durable shared state and access controls.
 - Use separate `.env` files for each worktree, with secrets ignored by Git. Do not change the original baseline model/database/settings mid-run.
-- Reuse the existing `.venv-rag` for application development or install the app dependencies in a new isolated environment. Record the resolved dependency versions before release.
+- Reuse the existing `.venv-rag` for application development or create an isolated Python 3.10 environment and install `requirements-rag.txt` and `requirements-app.txt` together. Streamlit is pinned to 1.65.0; run `python -m pip check`. A fresh isolated Windows offline installation was reported successful by the developer. Fresh live-mode and cross-platform testing remain outstanding.
 - Streamlit's file watcher was disabled with `[server] fileWatcherType = "none"` to avoid a Transformers image-module import failure in the tested environment. Restart the server manually after code changes.
 - Run Streamlit locally at `http://localhost:8501`. Do not expose the live application or MySQL credentials publicly. A public deployment has not been performed or validated.
 
@@ -454,7 +482,7 @@ The documentation can be added on the application branch without modifying bench
 | In-memory, five-turn history | Low complexity and bounded prompt growth | Context lost at session restart; long follow-ups may fail |
 | Heuristic follow-up enrichment | No extra generation cost or latency | Cannot reliably identify every follow-up/topic change |
 | Read-only SQL gate plus DB privileges | Reduces risk of destructive execution | Does not guarantee correctness, privacy or inexpensive queries |
-| SQLite request ledger | Local persistence and transactional reservations | Single-host design; worktree path coupling; not provider-wide quota |
+| SQLite request ledger | Local persistence and transactional reservations | Single-host design; explicit shared-state configuration required across installations; not provider-wide quota |
 | One request, no automatic retry | Avoids uncontrolled quota consumption | Users must explicitly retry transient failures |
 | Result-based benchmark | Tests analytical equivalence rather than query string similarity | Depends on reference correctness and data snapshot |
 | Separate worktrees and fingerprints | Preserve experimental source and completed results | Raw-byte line endings and branch-specific setup need care |
@@ -465,7 +493,7 @@ The documentation can be added on the application branch without modifying bench
 2. **Run controlled RAG evaluation:** verify shared quota and experimental parity; complete 50 questions with memory disabled; report paired outcomes, token cost, latency and infrastructure interruptions.
 3. **Improve reproducibility:** record dependency lock/version information and dataset snapshot; include approved, sanitized benchmark summaries. Introduce line-ending normalization for future fingerprint versions without invalidating historical checkpoints.
 4. **Validate conversational and UI behavior:** test independent questions, longer histories, ambiguous follow-ups, truncation, live failure/re-enable behavior, charts and exports against expected results.
-5. **Prepare deployable configuration:** configurable quota path/shared state, secure secret injection, MySQL network restrictions, user authentication/authorization, query/resource limits, audit logging and privacy review.
+5. **Prepare deployable configuration:** build on the implemented configurable quota path; validate durable shared state, secure secret injection, MySQL network restrictions, user authentication/authorization, query/resource limits, audit logging and privacy review.
 6. **Publish and deploy:** merge reviewed code/documentation, confirm repository secret hygiene, verify the target environment and document actual deployment steps. Mark the project as deployed only after it is accessible and tested.
 
 A single end-to-end demonstration and the preliminary benchmark are evidence of a working local prototype. Release claims should remain aligned with the completed evaluations, not future plans.
