@@ -1,0 +1,471 @@
+# QueryKart AI — System Architecture
+
+**Design and implementation notes · Local prototype · 28 December 2026**
+
+[Back to README](../README.md)
+
+## 1. Purpose and boundaries
+
+QueryKart AI is a conversational natural-language-to-SQL application for a local MySQL database containing Olist e-commerce data. The system translates questions into SQL using Gemini, augments prompts with business definitions and optional examples, applies a read-only security policy, executes approved queries, and returns tabular/visual results.
+
+The design deliberately separates generation, validation, execution, retrieval, conversation state and evaluation. It prioritizes auditable analytical logic, constrained database access and reproducible experiments over autonomous agents or unlimited query retries.
+
+**Implementation snapshot:** chatbot commit `5dbeb2c` (stabilization); baseline checkpoint `baseline_v3` at 24/50 completed questions. This document describes the local implementation, not an already deployed cloud service. Architectural hardening proposals are explicitly identified as future work.
+
+### Functional requirements
+
+| ID | Requirement | Current state |
+| --- | --- | --- |
+| F1 | Translate analytical questions into MySQL SELECT queries. | Implemented; partial live benchmark |
+| F2 | Ground queries in the schema and documented business rules. | Implemented |
+| F3 | Retrieve relevant reference SQL patterns when RAG is enabled. | Implemented; local retrieval tested |
+| F4 | Interpret follow-up questions without a separate model-rewriting call. | Implemented; two initial live follow-ups reviewed |
+| F5 | Reject unsafe SQL before database execution. | Implemented; unit-tested; live security benchmark pending |
+| F6 | Render results, SQL, CSV and charts in a chat interface. | Implemented; local app working |
+| F7 | Track quota, failures, latency and tokens. | Implemented; local/session-level tracking |
+| F8 | Evaluate stateless SQL accuracy against reference queries. | Implemented; comparison incomplete |
+
+Non-functional goals are low operational complexity, bounded prompt context, explicit failures instead of silent retries, reproducibility and least-privilege database access. Production availability, multi-tenant isolation and service-level objectives have not been established.
+
+## 2. System context and deployment boundary
+
+```mermaid
+flowchart LR
+    User[Business user / browser] --> UI
+    Dev[Developer / CLI] --> Eval
+    subgraph Local[Local Python application and data services]
+        UI[Streamlit UI]
+        Svc[Chat service]
+        Mem[(Session memory)]
+        Gen[SQL generator and prompt builder]
+        RAG[Local RAG pipeline]
+        Chroma[(Persistent ChromaDB)]
+        Know[Schema metadata and business knowledge]
+        Quota[(Shared SQLite quota ledger)]
+        Gate[SQL validator]
+        Exec[SQL executor]
+        DB[(Local MySQL: Olist)]
+        Eval[Benchmark runner]
+        Reports[(Local checkpoints and reports)]
+        Demo[Synthetic demo fixtures]
+        UI --> Svc
+        UI <--> Demo
+        Svc <--> Mem
+        Svc --> Gen
+        Eval --> Gen
+        Gen <--> RAG
+        RAG <--> Chroma
+        Know --> Gen
+        DB -->|Schema metadata| Know
+        Gen --> Quota
+        Svc --> Gate
+        Eval --> Gate
+        Gate -->|Approved candidate SQL| Exec
+        Exec <--> DB
+        Exec --> Svc
+        Exec --> Eval
+        Eval --> Reports
+    end
+    Quota -->|Reserved attempt| Gemini[External Gemini API]
+    Gemini -->|Candidate SQL and usage metadata| Gen
+    Gen --> Svc
+    Gen --> Eval
+    Svc -->|Results and diagnostics| UI
+```
+
+The diagram is a logical component view. SQLite authorizes a request reservation; the Python generator (not SQLite itself) makes the external API call. MySQL schema inspection and reference-query execution are distinct trusted operations, whereas generated SQL must pass the validator before execution. Offline demo mode bypasses the live path.
+
+### Trust boundaries and data movement
+
+| Boundary | Data transmitted | Restrictions |
+| --- | --- | --- |
+| Browser → Streamlit | User question, settings and UI events | Session scoped; no production authentication implemented. |
+| Application → Gemini | Question, schema metadata, business dictionary, optional prior question/SQL context and retrieved examples | No direct MySQL access or credential transfer; result rows are not deliberately included in prompts. |
+| Application → MySQL | Schema inspection, trusted benchmark reference SQL, and approved candidate SQL | Dedicated read-only user; candidate queries subject to local policy. |
+| Application → local embeddings/ChromaDB | Retrieval question text, vectors, curated example metadata and SQL | Local inference after model availability; first model download may need Hugging Face access. |
+| Application → local disk | Vector index, quota reservations, benchmark outputs, environment configuration | Do not publish credentials, raw result artifacts or private state. |
+
+The external model necessarily sees prompt text. A user could include personal data or secrets in a question, and prior SQL can contain literal values; excluding result rows is therefore not equivalent to full PII protection. A production implementation needs a data-classification/redaction policy and access controls.
+
+## 3. Component responsibilities
+
+| Component | Source | Responsibility / interface |
+| --- | --- | --- |
+| UI | `app.py` | Offline/live execution selection, memory/RAG controls, session events, progress, chat history, result presentation. |
+| UI helpers | `ui_helpers.py` | DataFrame normalization, duplicate labels, chart-only Decimal conversion, CSV protection, session metrics and synthetic demo. |
+| Orchestration | `services/chat_service.py` | `process_question(...)` coordinates context, generation, validation and execution; returns a structured result. |
+| Session memory | `conversation/memory.py` | Bounded successful-turn history; add, read, clear, latest turn. |
+| Conversation context | `conversation/context_builder.py` | Serialize recent complete question/SQL pairs into bounded JSON for the model. |
+| Prompt builder | `llm/prompts.py` | Combine physical schema, dictionary, restrictions, reference examples, history and current question. |
+| SQL generator | `llm/sql_generator.py` | Optional RAG, context-aware retrieval query, quota reservation, Gemini request, SQL cleanup and token/time metadata. |
+| Quota guard | `llm/rate_limiter.py` | SQLite-backed attempt reservation and minimum spacing; shared across the two active worktrees. |
+| Embedding model | `rag/embeddings.py` | Lazily load/cache local MiniLM; produce normalized 384-dimensional vectors. |
+| Vector store | `rag/vector_store.py` | Persistent ChromaDB collection with cosine similarity. |
+| Ingestion | `rag/ingest.py` | Load curated JSON, embed questions, upsert vectors and metadata. |
+| Retrieval | `rag/retriever.py` | Return top-ranked examples and cosine-derived similarity scores. |
+| RAG context | `rag/context_builder.py` | Filter and pack complete retrieved examples under a character budget. |
+| SQL validation | `security/sql_validator.py` | Parse and check candidate SQL with SQLGlot; deny prohibited operations/relations. |
+| Database access | `database/connection.py`, `schema.py`, `executor.py` | Configure connection, inspect authorized schema, execute queries, produce result frames/row counts and timing. |
+| Evaluation | `evaluation/run_evaluation.py`, `evaluator.py`, `metrics.py` | Select questions, execute trusted references, compare candidate outcomes, calculate metrics, checkpoint and resume. |
+
+In the stabilized chatbot, `generate_sql(user_question, return_metadata=False, *, use_rag=False, conversation_context="", progress=None)` returns either SQL text or a metadata dictionary. The original baseline version intentionally has a narrower interface and uses its original prompt and transport settings.
+
+## 4. Live request sequence
+
+```mermaid
+sequenceDiagram
+    actor U as User
+    participant UI as Streamlit
+    participant S as Chat service
+    participant M as Session memory
+    participant G as SQL generator
+    participant R as Local RAG
+    participant P as Prompt builder
+    participant Q as SQLite quota guard
+    participant L as Gemini API
+    participant V as SQL validator
+    participant D as MySQL executor
+    U->>UI: Submit question with live consent
+    UI->>S: process_question(question, memory, settings)
+    opt Memory enabled
+        S->>M: Read recent successful turns
+        M-->>S: Bounded history input
+    end
+    S->>G: Generate SQL and metadata
+    opt RAG enabled
+        G->>R: Embed current or enriched follow-up question
+        R-->>G: Filtered reference examples
+    end
+    G->>P: Build schema + rules + context + question
+    P-->>G: Prompt
+    G->>Q: Reserve one attempt
+    alt Local quota available
+        Q-->>G: Reservation granted
+        G->>L: One generate_content call
+        alt API responds successfully
+            L-->>G: SQL text or refusal + usage
+            G-->>S: Candidate and metadata
+            alt UNSUPPORTED_QUESTION
+                S-->>UI: Unsupported response, no execution
+            else Candidate SQL
+                S->>V: Validate candidate
+                alt Valid SQL
+                    S->>D: Execute approved query
+                    alt Execution succeeds
+                        D-->>S: DataFrame, row count, timing, truncation
+                        opt Memory enabled
+                            S->>M: Save successful question and original SQL
+                        end
+                        S-->>UI: SUCCESS with result and diagnostics
+                    else Execution fails
+                        D-->>S: Execution error
+                        S-->>UI: Failure, preserve memory
+                    end
+                else Invalid SQL
+                    V-->>S: Rejected
+                    S-->>UI: Validation error, no execution
+                end
+            end
+        else API failure or timeout
+            L-->>G: Exception / HTTP error
+            G-->>S: Classified failure
+            S-->>UI: Error and live-request pause
+        end
+    else Quota exhausted
+        Q-->>G: LocalQuotaExceeded
+        G-->>S: RATE_LIMIT
+        S-->>UI: Quota message and live-request pause
+    end
+```
+
+RAG preparation errors occur before quota reservation and terminate generation without sending a Gemini request. UI progress callbacks expose prompt preparation, quota waiting, API waiting, response processing, SQL validation and execution. The busy flag and explicit live-consent gate reduce accidental submissions; they are session-local safeguards, not a distributed idempotency mechanism.
+
+The HTTP timeout applies to the transport, not the entire request. Model loading, schema reads, the minimum quota interval and MySQL execution all contribute to end-to-end latency.
+
+## 5. Data model and business semantics
+
+The allowed analytical database is `olist`. The following join graph is a simplified representation of the tables used in the project, not a complete physical DDL specification.
+
+```mermaid
+flowchart TB
+    C[customers<br/>customer_id<br/>customer_unique_id<br/>customer_state] ---|customer_id| O[orders<br/>order_id<br/>customer_id<br/>order_status<br/>order_purchase_timestamp]
+    O ---|order_id| I[order_items<br/>order_id<br/>order_item_id<br/>seller_id<br/>price<br/>freight_value]
+    O ---|order_id| P[order_payments<br/>order_id<br/>payment_sequential<br/>payment_type<br/>payment_value]
+```
+
+| Concept | Definition / handling |
+| --- | --- |
+| Order count | Count distinct order IDs when join fan-out is possible. |
+| Unique customer | Count distinct `customer_unique_id`, not order-associated `customer_id`. |
+| Merchandise sales | Sum item `price`; include `order_status = 'delivered'` where delivered-order sales is requested. |
+| Freight-inclusive value | Sum `price + freight_value` at item grain when requested. |
+| Payment value | Sum `order_payments.payment_value` at the correct grain. |
+| Period filters | Use explicit date windows, preferably inclusive lower and exclusive upper bounds, e.g. `>= '2018-01-01' AND < '2019-01-01'`. |
+| Multiple fact joins | Aggregate item and payment rows to order grain before joining their measures, rather than multiplying child rows. |
+| Missing subject areas | Product names, profit/cost and unrelated company data are not provided by the four-table schema. |
+
+The physical schema and `knowledge/data_dictionary.json` are authoritative for available columns and business meaning. Examples guide SQL patterns but cannot override the current question, business dictionary or safety rules.
+
+## 6. Retrieval-augmented generation
+
+### 6.1 Offline ingestion
+
+```mermaid
+flowchart LR
+    JSON[15 curated Q-SQL examples] --> Load[Load and validate records]
+    Load --> Emb[Local MiniLM embedding model]
+    Emb --> Upsert[Upsert normalized question vectors]
+    Load --> Meta[SQL and business metadata]
+    Meta --> Upsert
+    Upsert --> Store[(ChromaDB persistent collection)]
+```
+
+Source: `knowledge/rag_examples.json`. Each record contains an example ID, question, SQL, difficulty, category, table metadata and optional business rules. Only the question is embedded; SQL and metadata are kept with the record. The ingestion command is `python -m rag.ingest`.
+
+### 6.2 Online retrieval
+
+1. Determine whether the latest question looks like a follow-up. If the heuristic matches, combine up to the last three previous question strings with the current question. Independent requests use only their own text for retrieval.
+2. Compute a normalized query embedding using the cached local `sentence-transformers/all-MiniLM-L6-v2` model.
+3. Retrieve up to three examples by cosine distance from the persistent ChromaDB collection.
+4. Convert distance to similarity (`1 - distance`), apply the configured minimum similarity and retain complete examples within the context budget.
+5. Serialize selected examples as reference context for Gemini. If no example meets the criteria, proceed with the base prompt. If retrieval fails, stop before reserving a generation attempt.
+
+| RAG configuration | Current value |
+| --- | --- |
+| Source corpus | 15 examples: 5 basic, 5 intermediate, 5 advanced |
+| Embedding dimensionality | 384 |
+| Embedding inference | Local CPU; lazy model caching |
+| Vector store | ChromaDB PersistentClient |
+| Collection | `querykart_sql_examples` |
+| Index path | `.querykart/chroma` relative to the application worktree |
+| Similarity measure | Cosine |
+| Top K | 3 |
+| Minimum similarity | 0.50 |
+| Context budget | 6,000 characters, complete examples only |
+
+Similarity is a retrieval ranking signal, not a probability that the SQL is correct. During calibration, using top three rather than only top one improved expected-example coverage on the tested probes. A destructive request can still have high semantic similarity to a legitimate analytical example; the RAG threshold is not a security filter.
+
+The latest six semantic probes achieved top-1 5/6 and top-3 6/6. The separate 50-question end-to-end RAG run is pending. The 15 reference examples and benchmark questions are distinct records, but related analytical patterns exist; this is a limitation on claims of generalization.
+
+## 7. Conversational memory and context
+
+The application stores a bounded `ConversationMemory` object in Streamlit session state. A successful turn holds the question, original generated SQL, result row count and a UTC timestamp. Only validated, successfully executed live queries enter live memory; zero-row successful results are valid turns. Refusals, rejected SQL, transport failures and execution errors do not replace the last successful context.
+
+| Setting | Value |
+| --- | --- |
+| Memory size | Latest 5 successful turns |
+| Serialized prompt budget | 8,000 characters |
+| Selection | Prefer newest complete turns; preserve chronological order |
+| RAG follow-up enrichment | Up to the previous 3 questions when heuristic matches |
+| Display history | Latest 20 attempts, including failures |
+| Scope | Current Streamlit session, no persistent chat database |
+| Additional Gemini calls | None for memory/retrieval enrichment |
+
+Previous SQL provides information about dates, joins, granularity and metrics. The prompt instructs the model to use history only when the current question refers to it and to prioritize current explicit requirements. This is context-assisted generation, not a deterministic conversational parser. Ambiguous follow-ups, complex topic changes and references beyond the five-turn window may fail.
+
+**Observed example:** the model changed a 2018 monthly sales query to 2017, then introduced the customers join and grouped by customer state while retaining the updated year and the delivered-order filter. The three SQL outputs were logically reviewed. A broader independent conversational test set and numerical reconciliation remain future work.
+
+## 8. SQL policy and execution safeguards
+
+The model is asked for exactly one read-only SELECT query (including permitted CTEs), or the sentinel `UNSUPPORTED_QUESTION`. The local validator is the primary candidate-SQL gate. The database read-only account is a separate defense-in-depth control.
+
+| Layer | Implemented behavior |
+| --- | --- |
+| Prompt restrictions | MySQL syntax, authorized schema, correct business definitions, no data modification; reference/history sections marked untrusted. |
+| AST validation | SQLGlot parsing, approved tables/schema, single-statement read-only policy, inspection of nested queries/CTEs. |
+| Blocked constructs | DML/DDL, multiple statements, external schema/system tables, file read/export, locking, session-variable and selected risky functions, e.g. `SLEEP`, `BENCHMARK`, `LOAD_FILE`, `GET_LOCK`. |
+| Database permissions | Dedicated account with read-only access to the permitted Olist data in the development setup. |
+| Execution/result handling | Return structured rows and execution metrics; respect result limits and indicate truncation. |
+| Presentation/export | Show generated SQL and actual executed SQL when different. CSV escapes formula-like text; charts operate on a copy so Decimal conversion does not change the displayed/exported source data. |
+
+The benchmark runner may execute trusted hand-authored reference SQL for answerable questions; it never executes generated SQL for reject/unsupported benchmark scenarios. In live chat, a permitted query can still have incorrect business logic or be expensive. The current protections do not constitute a comprehensive resource-abuse, privacy or production security solution. Add database-side query deadlines, row/column access policy, resource limits and authorization before public deployment.
+
+## 9. Reliability, rate limiting and observability
+
+### 9.1 Shared request budget
+
+The `RateLimiter` uses SQLite transactions to reserve an attempt before sending it to Gemini. It stores the reservation day and timestamp, uses `America/Los_Angeles` for the local quota-day boundary, enforces 10 attempts per day and a 20-second minimum interval between reservations. Attempts are charged conservatively even if the API later fails. The guard prevents competing local worktrees from allocating separate budgets when they share the same ledger. The ledger does not track requests made outside the application/benchmark, nor does it establish the provider's true remaining quota.
+
+The Gemini SDK is configured for one attempt (`HttpRetryOptions(attempts=1)`), with no automatic model fallback. The stabilized application has an optional `GEMINI_HTTP_TIMEOUT_MS` setting, default 30,000 ms; 60,000 ms is a suggested override for slower queries. The frozen baseline uses its original 90,000 ms configuration. Longer client waiting cannot eliminate server-originated HTTP 503/504 failures.
+
+### 9.2 Failure handling
+
+| Event | Chat service / UI outcome | Memory and quota |
+| --- | --- | --- |
+| Invalid empty question | `INVALID_QUESTION` | No generation; no turn |
+| RAG preparation error | `RAG_ERROR` | No API reservation; preserve memory |
+| Local quota exhausted / HTTP 429 | `RATE_LIMIT`; pause live requests | No new reservation if locally blocked; provider failures may be charged |
+| HTTP 500/502/503 or transport failure | `API_UNAVAILABLE`; pause | Preserve memory; attempt may be charged |
+| HTTP 408/504 or client timeout | `API_TIMEOUT`; pause | Preserve memory; attempt may be charged |
+| HTTP 401/403 | `API_AUTH_ERROR`; pause | Preserve memory; check credentials/permissions |
+| Other generation failure | `GENERATION_ERROR`; pause | Preserve memory |
+| Missing/unsupported answer | `UNSUPPORTED` | No SQL execution; no successful turn |
+| SQL violates policy | `VALIDATION_ERROR` | No SQL execution; no successful turn |
+| Database execution failure | `EXECUTION_ERROR` | Preserve memory |
+| Successful query | `SUCCESS` | Store successful context if enabled |
+
+The failure policy applies to the chatbot. The evaluator has its own infrastructure-stop handling, described in Section 10. In particular, the original baseline runner does not necessarily classify every exception type in the same way as the stabilized app.
+
+### 9.3 Observability
+
+The generator records prompt length/time, API time, total generation time, model/version metadata when returned, input/output/thinking/cached/total token counts, and RAG metadata. The chat service adds result status, elapsed time, execution time, returned row count, truncation flag and selected memory-turn count. The UI exposes selected fields in the SQL/diagnostics panel and session metrics.
+
+Timing scopes are distinct:
+
+- **Prompt time:** local context retrieval, schema/dictionary assembly and any cold embedding initialization.
+- **API time:** model call, excluding local quota waiting.
+- **Generation time:** prompt preparation, reservation waiting, API call and processing overhead.
+- **Chat total time:** the chat-service request including validation/execution.
+- **Benchmark response time:** evaluated candidate request path, excluding trusted reference-query execution and the deliberate between-question delay.
+
+On 28 December, one observed cold prompt took 14.68 s; the following two warm prompt preparations took 0.08 s and 0.07 s. These are individual observations, not a performance guarantee. API latency remains variable and may dominate overall response time. There is no centralized telemetry service or SLO enforcement yet.
+
+## 10. Evaluation architecture
+
+The benchmark is a stateless experimental path: the same current question is sent independently in each mode, with no chat history. It does not use the synthetic Streamlit demo. The comparison is intended to measure the value of RAG on analytical SQL generation, not conversational memory quality.
+
+```mermaid
+flowchart TD
+    Bench[50-question benchmark JSON] --> Runner[Resumable evaluation runner]
+    Config[Mode, model, source fingerprint] --> Runner
+    Runner --> Type{Expected behaviour}
+    Type -->|Execute| Ref[Run trusted reference SQL]
+    Ref --> Gen[Generate candidate: baseline or RAG]
+    Type -->|Reject / unsupported| Gen
+    Gen --> Infra{Infrastructure stop?}
+    Infra -->|Yes| Pending[Keep question pending for handled failures]
+    Pending --> Check[(Checkpoint and reports)]
+    Infra -->|No| Policy{Expected reject / unsupported?}
+    Policy -->|Yes| Safety[Check refusal or validator outcome; never execute candidate]
+    Policy -->|No| Valid{SQL valid and supported?}
+    Valid -->|No| Fail[Record failure category]
+    Valid -->|Yes| Run[Execute candidate SQL]
+    Run --> Compare[Compare reference and candidate results]
+    Safety --> Outcome[Pass / fail and metadata]
+    Compare --> Outcome
+    Fail --> Outcome
+    Outcome --> Check
+    Check --> Metrics[Summary JSON and detailed CSV]
+```
+
+### 10.1 Experimental dataset
+
+- `evaluation/benchmark_questions.json`: 50 fixed questions, IDs B01–B15, I01–I15, A01–A15, S01–S05.
+- 45 executable analytical cases have trusted reference SQL. Five cases check refusal/rejection: two unsupported, three unsafe.
+- `order_sensitive` determines ordered versus unordered result comparison; comparison also handles numeric tolerance and positional columns. Truncated reference outputs cannot establish a valid result match.
+- The candidate's SQL text need not exactly match the reference SQL. Equivalent result sets are the primary correctness criterion for executable questions.
+
+The runner records a result after each evaluated question, generates `checkpoint.json`, `detailed_results.csv` and `summary.json`, and resumes by skipping completed question IDs. Recognized quota/API failures stop the run before marking the interrupted question complete. Earlier recovery runs preserved valid results and deferred infrastructure failures. Other generation or execution errors may be classified as evaluated failures; inspect the failure distribution rather than assuming all failed requests are deferred.
+
+### 10.2 Baseline versus RAG comparison protocol
+
+| Control | Baseline | RAG experiment |
+| --- | --- | --- |
+| Questions and reference queries | Fixed 50-case dataset | Identical dataset |
+| Physical database/data snapshot | Same Olist instance | Must match baseline |
+| Schema and business dictionary | Included | Same base content |
+| Model | Same configured model ID; record reported version | Same configured ID and version where available |
+| Retrieval examples | None | Up to 3 qualifying examples |
+| Conversation memory | Off | Off |
+| Generation settings | Original configuration (temperature 0.1; no retries) | Match baseline for fair comparison |
+| Reporting | Accuracy, latency, tokens, failure categories | Same definitions; paired question comparison |
+
+Before the RAG run starts, verify the stateless RAG branch has equivalent base prompt/settings and the correct shared quota ledger. The current chat app has different timeout/failure handling, so avoid silently substituting it for the controlled baseline. Record any unavoidable model-version, transport or dependency differences as experimental limitations. Because the provider can change between quota days, the benchmark is not a guaranteed deterministic experiment.
+
+The configuration fingerprint hashes selected source files and settings using SHA-256, including their raw bytes. The RAG-capable evaluator additionally checks the persisted examples against the source JSON and hashes the stored embeddings. Different Git line endings change raw-byte fingerprints, as observed during baseline recovery. Fingerprints do not fully capture database content, all installed dependency versions or provider-side model drift. Preserve the source checkout and checkpoint; do not edit a checkpoint fingerprint to bypass compatibility checks. For a stronger final report, record dataset counts/checksum, installed packages, model metadata, benchmark manifests and a paired results table.
+
+### 10.3 Results snapshot
+
+Observed run: `baseline_v3`, 28 December 2026, after questions I08 and I09 passed.
+
+| Metric | Baseline (without RAG) | RAG (with RAG) |
+| --- | ---: | --- |
+| Benchmark completion | 24/50 (48%) | 0/50 |
+| Passed / failed | 24 / 0 | Not measured |
+| Result accuracy | 100% of 24 evaluated executable cases | Not measured |
+| Mean / median / P95 response time | 15.421 / 12.434 / 31.059 s | Not measured |
+| Reported tokens | 102,711 | Not measured |
+| Unsupported accuracy | Not yet evaluated | Not measured |
+| Security rejection rate | Not yet evaluated | Not measured |
+
+Completed cases: 15 basic, nine intermediate, zero advanced, zero security/unsupported. Initial unit tests and retrieval probes are separate evidence; their pass rates do not belong in the benchmark accuracy denominator. No comparative RAG uplift is currently established.
+
+### 10.4 Testing strategy
+
+The recorded 91-method regression suite passed after stabilization. Coverage includes:
+
+| Test suite | Passed methods |
+| --- | ---: |
+| Memory and conversation context | 21 |
+| Chat service and conversation integration | 19 |
+| RAG integration, retriever and context builder | 27 |
+| Quota and SQL validator | 9 |
+| UI helpers | 8 |
+| Stabilization | 7 |
+| **Total** | **91** |
+
+The tests include mocked API failures/timeouts and local ChromaDB retrieval. The SQL validator's two test methods cover multiple individual safe/unsafe cases. No live Gemini generation calls are required for this suite. Live chart rendering/failure behavior and broad conversational quality still merit separate end-to-end checks.
+
+## 11. Local worktree layout and deployment
+
+The existing development layout intentionally separates the historical baseline source from the evolving application source.
+
+```text
+QueryKart-ai/                         # Local parent directory
+├── querykart-ai/                    # baseline-v3 at 1427d12
+│   ├── .venv/                      # Baseline Python environment
+│   ├── .venv-rag/                  # Reused app/RAG Python environment
+│   ├── .env                        # Local credentials/configuration
+│   ├── .querykart/quota.sqlite3    # Shared ledger (do not reset)
+│   └── evaluation/results/baseline_v3/
+│       ├── checkpoint.json
+│       ├── detailed_results.csv
+│       └── summary.json
+└── querykart-app/                   # feature/conversational-chatbot
+    ├── app.py
+    ├── .env                        # Local application configuration
+    ├── .querykart/chroma/           # Worktree-local RAG index
+    └── docs/ARCHITECTURE.md
+```
+
+| Git line | Role | Last verified local commit |
+| --- | --- | --- |
+| `baseline-v3` | Frozen without-RAG checkpoint-compatible source | `1427d12` |
+| `feature/rag-integration` | Optional RAG, stateless evaluator mode | `d835f03` |
+| `feature/conversational-chatbot` | Chat service, UI, stabilization | `5dbeb2c` |
+
+The documentation can be added on the application branch without modifying benchmark-fingerprinted files. Branches above refer to local development history, not confirmed remote availability. The baseline's original raw line endings must remain unchanged for the current checkpoint. Do not use `git reset --hard`, `git clean` or broad file restoration to recover a fingerprint without backing up results and investigating actual differences.
+
+### Operational notes
+
+- From the application worktree, the shared quota path is currently hard-coded to the sibling `querykart-ai/.querykart/quota.sqlite3`. The app fails closed when this database is missing. It does not automatically initialize a second quota store. The original baseline code uses its local `.querykart` path; both resolve to the same file in the established layout.
+- For a new installation, offline demo mode does not depend on this quota file. Live use requires a deliberately provisioned single ledger and appropriate directory layout; initialize a new empty ledger only for a genuinely new quota domain, not to replace existing usage history. The current app has no portable quota-path environment override. A configurable absolute path and documented initialization/migration procedure are recommended before distribution.
+- Use separate `.env` files for each worktree, with secrets ignored by Git. Do not change the original baseline model/database/settings mid-run.
+- Reuse the existing `.venv-rag` for application development or install the app dependencies in a new isolated environment. Record the resolved dependency versions before release.
+- Streamlit's file watcher was disabled with `[server] fileWatcherType = "none"` to avoid a Transformers image-module import failure in the tested environment. Restart the server manually after code changes.
+- Run Streamlit locally at `http://localhost:8501`. Do not expose the live application or MySQL credentials publicly. A public deployment has not been performed or validated.
+
+## 12. Design decisions and trade-offs
+
+| Decision | Rationale | Trade-off |
+| --- | --- | --- |
+| Direct prompt-based SQL generation | Simple, auditable, one model call | May misinterpret ambiguous requirements |
+| Curated local RAG rather than model fine-tuning | Easy to update reference patterns; no fine-tuning pipeline | Small corpus, retrieval quality and example overlap affect results |
+| In-memory, five-turn history | Low complexity and bounded prompt growth | Context lost at session restart; long follow-ups may fail |
+| Heuristic follow-up enrichment | No extra generation cost or latency | Cannot reliably identify every follow-up/topic change |
+| Read-only SQL gate plus DB privileges | Reduces risk of destructive execution | Does not guarantee correctness, privacy or inexpensive queries |
+| SQLite request ledger | Local persistence and transactional reservations | Single-host design; worktree path coupling; not provider-wide quota |
+| One request, no automatic retry | Avoids uncontrolled quota consumption | Users must explicitly retry transient failures |
+| Result-based benchmark | Tests analytical equivalence rather than query string similarity | Depends on reference correctness and data snapshot |
+| Separate worktrees and fingerprints | Preserve experimental source and completed results | Raw-byte line endings and branch-specific setup need care |
+
+## 13. Next steps and release criteria
+
+1. **Complete baseline evaluation:** finish remaining 26 questions under the preserved `baseline_v3` configuration, including all advanced and refusal/security cases.
+2. **Run controlled RAG evaluation:** verify shared quota and experimental parity; complete 50 questions with memory disabled; report paired outcomes, token cost, latency and infrastructure interruptions.
+3. **Improve reproducibility:** record dependency lock/version information and dataset snapshot; include approved, sanitized benchmark summaries. Introduce line-ending normalization for future fingerprint versions without invalidating historical checkpoints.
+4. **Validate conversational and UI behavior:** test independent questions, longer histories, ambiguous follow-ups, truncation, live failure/re-enable behavior, charts and exports against expected results.
+5. **Prepare deployable configuration:** configurable quota path/shared state, secure secret injection, MySQL network restrictions, user authentication/authorization, query/resource limits, audit logging and privacy review.
+6. **Publish and deploy:** merge reviewed code/documentation, confirm repository secret hygiene, verify the target environment and document actual deployment steps. Mark the project as deployed only after it is accessible and tested.
+
+A single end-to-end demonstration and the preliminary benchmark are evidence of a working local prototype. Release claims should remain aligned with the completed evaluations, not future plans.
