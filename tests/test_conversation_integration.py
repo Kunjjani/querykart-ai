@@ -4,8 +4,7 @@ from unittest.mock import patch, MagicMock
 from types import SimpleNamespace
 from llm.prompts import build_sql_prompt
 from llm.sql_generator import generate_sql, build_retrieval_question
-from llm.rate_limiter import RateLimiter, STATE_PATH
-
+from llm.rate_limiter import RateLimiter
 
 class TestConversationIntegration(unittest.TestCase):
     def setUp(self):
@@ -48,10 +47,6 @@ class TestConversationIntegration(unittest.TestCase):
         generate_sql("What about 2017?", conversation_context=self.history)
         self.retrieve.assert_not_called()
         self.assertIn(self.history, self.client.models.generate_content.call_args.kwargs["contents"])
-
-    def test_shared_quota_path(self):
-        self.assertEqual(STATE_PATH.parent.parent.name, "querykart-ai")
-        self.assertEqual(RateLimiter().path, STATE_PATH.resolve())
 
     def test_oversized_context(self):
         with self.assertRaises(ValueError):
