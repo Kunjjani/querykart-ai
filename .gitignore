@@ -237,3 +237,20 @@ chroma_db/
 # Database backups
 *.sql.bak
 *.dump
+
+# Local benchmark evaluation reports
+evaluation/results/*
+!evaluation/results/.gitkeep
+
+# Local API quota tracking
+.querykart/
+
+# Local benchmark evaluation reports
+evaluation/results/*
+!evaluation/results/.gitkeep
+
+# RAG development environment
+.venv-rag/
+
+# Local vector database and quota storage
+.querykart/
