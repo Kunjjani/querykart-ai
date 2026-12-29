@@ -4,7 +4,9 @@
 
 QueryKart AI converts plain-English business questions into MySQL queries, validates them against a read-only SQL policy, executes approved queries, and presents results in an interactive Streamlit interface. Optional retrieval-augmented generation (RAG) and conversational memory help the model use relevant business context without requiring users to write SQL or repeat every filter.
 
-![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white) ![MySQL](https://img.shields.io/badge/MySQL-Analytics-4479A1?logo=mysql&logoColor=white) ![Streamlit](https://img.shields.io/badge/Streamlit-Chat%20UI-FF4B4B?logo=streamlit&logoColor=white) ![RAG](https://img.shields.io/badge/RAG-ChromaDB-5B6475) ![Status](https://img.shields.io/badge/Status-Local%20prototype-667085)
+![Python](https://img.shields.io/badge/Python-3.10-3776AB?logo=python&logoColor=white) ![MySQL](https://img.shields.io/badge/MySQL-Analytics-4479A1?logo=mysql&logoColor=white) ![Streamlit](https://img.shields.io/badge/Streamlit-Chat%20UI-FF4B4B?logo=streamlit&logoColor=white) ![RAG](https://img.shields.io/badge/RAG-ChromaDB-5B6475) ![Status](https://img.shields.io/badge/Status-Local%20prototype-667085)[![Core CI](https://github.com/Kunjjani/querykart-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Kunjjani/querykart-ai/actions/workflows/ci.yml)
+[![RAG Integration CI](https://github.com/Kunjjani/querykart-ai/actions/workflows/rag-ci.yml/badge.svg?branch=main)](https://github.com/Kunjjani/querykart-ai/actions/workflows/rag-ci.yml)
+
 
 [Architecture and technical design](docs/ARCHITECTURE.md) · [Evaluation results](#evaluation) · [Run locally](#run-locally)
 
@@ -126,10 +128,6 @@ See [System Architecture](docs/ARCHITECTURE.md) for the component responsibiliti
 | Request budget | SQLite, transactional reservation, Pacific-time quota day |
 | Configuration and tests | python-dotenv, unittest, mocked provider responses |
 | Version control | Git branches and isolated worktrees |
-[![Core CI](https://github.com/Kunjjani/querykart-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Kunjjani/querykart-ai/actions/workflows/ci.yml)
-[![RAG Integration CI](https://github.com/Kunjjani/querykart-ai/actions/workflows/rag-ci.yml/badge.svg?branch=main)](https://github.com/Kunjjani/querykart-ai/actions/workflows/rag-ci.yml)
-
-
 
 ## Dataset and analytical scope
 
