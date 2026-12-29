@@ -43,7 +43,7 @@ jobs:
       PYTHONUNBUFFERED: "1"
       PYTHONDONTWRITEBYTECODE: "1"
       QUERYKART_QUOTA_DB_PATH: ""
-      HF_HOME: ${{ runner.temp }}/huggingface
+      HF_HOME: /tmp/querykart-huggingface
 
     steps:
       - name: Checkout repository
