@@ -126,6 +126,10 @@ See [System Architecture](docs/ARCHITECTURE.md) for the component responsibiliti
 | Request budget | SQLite, transactional reservation, Pacific-time quota day |
 | Configuration and tests | python-dotenv, unittest, mocked provider responses |
 | Version control | Git branches and isolated worktrees |
+[![Core CI](https://github.com/Kunjjani/querykart-ai/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Kunjjani/querykart-ai/actions/workflows/ci.yml)
+[![RAG Integration CI](https://github.com/Kunjjani/querykart-ai/actions/workflows/rag-ci.yml/badge.svg?branch=main)](https://github.com/Kunjjani/querykart-ai/actions/workflows/rag-ci.yml)
+
+
 
 ## Dataset and analytical scope
 
