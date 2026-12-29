@@ -1,8 +1,8 @@
 # QueryKart AI — System Architecture
 
-**Design and implementation notes · Local prototype · 28 December 2026**
+**Design and implementation notes · Local live prototype and hosted offline demo · 29 December 2026**
 
-[Back to README](../README.md)
+[Back to README](../README.md) · [Public demo](https://querykart-ai.streamlit.app)
 
 ## 1. Purpose and boundaries
 
@@ -10,7 +10,7 @@ QueryKart AI is a conversational natural-language-to-SQL application for a local
 
 The design deliberately separates generation, validation, execution, retrieval, conversation state and evaluation. It prioritizes auditable analytical logic, constrained database access and reproducible experiments over autonomous agents or unlimited query retries.
 
-**Implementation snapshot:** chatbot commit `6c9e520` (screenshots), including `f78e497` (configurable quota storage) and `5dbeb2c` (stabilization); baseline checkpoint `baseline_v3` at 24/50 completed questions. This document describes the local implementation, not an already deployed cloud service. Architectural hardening proposals are explicitly identified as future work.
+**Implementation snapshot:** public deployment changes at `ac857ba`, merged into `main` through PR #4; baseline checkpoint `baseline_v3` at 24/50 completed questions. The developer demonstrated the hosted offline application on 29 December 2026. Live Gemini/MySQL/RAG execution remains local. Architectural hardening proposals for live hosting are future work.
 
 ### Functional requirements
 
@@ -24,6 +24,8 @@ The design deliberately separates generation, validation, execution, retrieval, 
 | F6 | Render results, SQL, CSV and charts in a chat interface. | Implemented; local app working |
 | F7 | Track quota, failures, latency and tokens. | Implemented; local/session-level tracking |
 | F8 | Evaluate stateless SQL accuracy against reference queries. | Implemented; comparison incomplete |
+| F9 | Offer a hosted demonstration with no live execution. | Deployed; developer exercised synthetic examples |
+| F10 | Automatically validate code changes. | Three GitHub Actions workflows implemented |
 
 Non-functional goals are low operational complexity, bounded prompt context, explicit failures instead of silent retries, reproducibility and least-privilege database access. Production availability, multi-tenant isolation and service-level objectives have not been established.
 
@@ -76,11 +78,28 @@ flowchart LR
 
 The diagram is a logical component view. SQLite authorizes a request reservation; the Python generator (not SQLite itself) makes the external API call. MySQL schema inspection and reference-query execution are distinct trusted operations, whereas generated SQL must pass the validator before execution. Offline demo mode bypasses the live path.
 
+### Public cloud deployment boundary
+
+```mermaid
+flowchart LR
+    Visitor[Public browser] <--> Host[Streamlit Community Cloud]
+    subgraph Public[Restricted demo process]
+        Entry[cloud/streamlit_app.py] --> UI[render_app public demo only]
+        UI <--> Fixture[Predefined synthetic fixtures]
+        UI <--> Memory[(Session memory)]
+        UI --> Results[Tables charts CSV sample SQL]
+    end
+    Host --> Entry
+    Git[GitHub main] --> Host
+```
+
+The public entrypoint inserts the repository root on the Python import path and calls the shared `render_app(public_demo_only=True)`. The shared renderer computes live eligibility using the public-mode flag and the local mode selection; public mode forces offline execution and sets RAG false. Live-service imports are deferred until a permitted live request. Even stale session settings cannot activate the public live branch, as covered by a deployment test. No database credentials or Gemini secrets are needed. The public app does not perform SQL validation or execution on sample SQL; it presents known fixtures for demonstration. Session memory is isolated to the current Streamlit session. This is not a comprehensive hosting security audit.
+
 ### Trust boundaries and data movement
 
 | Boundary | Data transmitted | Restrictions |
 | --- | --- | --- |
-| Browser → Streamlit | User question, settings and UI events | Session scoped; no production authentication implemented. |
+| Browser → Streamlit | User question, settings and UI events | Session scoped; no production authentication implemented. Public demo text reaches the hosting process but not Gemini/MySQL. |
 | Application → Gemini | Question, schema metadata, business dictionary, optional prior question/SQL context and retrieved examples | No direct MySQL access or credential transfer; result rows are not deliberately included in prompts. |
 | Application → MySQL | Schema inspection, trusted benchmark reference SQL, and approved candidate SQL | Dedicated read-only user; candidate queries subject to local policy. |
 | Application → local embeddings/ChromaDB | Retrieval question text, vectors, curated example metadata and SQL | Local inference after model availability; first model download may need Hugging Face access. |
@@ -92,7 +111,9 @@ The external model necessarily sees prompt text. A user could include personal d
 
 | Component | Source | Responsibility / interface |
 | --- | --- | --- |
-| UI | `app.py` | Offline/live execution selection, memory/RAG controls, session events, progress, chat history, result presentation. |
+| UI | `app.py` | Shared `render_app(public_demo_only=False)`; local mode selection, memory/RAG controls, session events, progress and presentation. |
+| Public entrypoint | `cloud/streamlit_app.py` | Imports shared UI and calls `render_app(public_demo_only=True)`; no visitor-controlled live mode. |
+| Cloud dependencies | `cloud/requirements.txt` | Streamlit 1.65.0, pandas 2.3.3, NumPy 2.2.6. |
 | UI helpers | `ui_helpers.py` | DataFrame normalization, duplicate labels, chart-only Decimal conversion, CSV protection, session metrics and synthetic demo. |
 | Orchestration | `services/chat_service.py` | `process_question(...)` coordinates context, generation, validation and execution; returns a structured result. |
 | Session memory | `conversation/memory.py` | Bounded successful-turn history; add, read, clear, latest turn. |
@@ -279,7 +300,7 @@ The model is asked for exactly one read-only SELECT query (including permitted C
 | Execution/result handling | Return structured rows and execution metrics; respect result limits and indicate truncation. |
 | Presentation/export | Show generated SQL and actual executed SQL when different. CSV escapes formula-like text; charts operate on a copy so Decimal conversion does not change the displayed/exported source data. |
 
-The benchmark runner may execute trusted hand-authored reference SQL for answerable questions; it never executes generated SQL for reject/unsupported benchmark scenarios. In live chat, a permitted query can still have incorrect business logic or be expensive. The current protections do not constitute a comprehensive resource-abuse, privacy or production security solution. Add database-side query deadlines, row/column access policy, resource limits and authorization before public deployment.
+The benchmark runner may execute trusted hand-authored reference SQL for answerable questions; it never executes generated SQL for reject/unsupported benchmark scenarios. In live chat, a permitted query can still have incorrect business logic or be expensive. The current protections do not constitute a comprehensive resource-abuse, privacy or production security solution. Add database-side query deadlines, row/column access policy, resource limits and authorization before any live public deployment.
 
 ## 9. Reliability, rate limiting and observability
 
@@ -403,7 +424,7 @@ The configuration fingerprint hashes selected source files and settings using SH
 
 ### 10.3 Results snapshot
 
-Observed run: `baseline_v3`, 28 December 2026, after questions I08 and I09 passed.
+Observed run: `baseline_v3`, 29 December 2026. I08 and I09 passed on 28 December; subsequent I10 attempts returned HTTP 504 and 503 and were deferred. Completed metrics are unchanged.
 
 | Metric | Baseline (without RAG) | RAG (with RAG) |
 | --- | ---: | --- |
@@ -417,22 +438,34 @@ Observed run: `baseline_v3`, 28 December 2026, after questions I08 and I09 passe
 
 Completed cases: 15 basic, nine intermediate, zero advanced, zero security/unsupported. Initial unit tests and retrieval probes are separate evidence; their pass rates do not belong in the benchmark accuracy denominator. No comparative RAG uplift is currently established.
 
-### 10.4 Testing strategy
+### 10.4 Testing strategy and CI
 
-The recorded 91-method regression suite passed after stabilization. The later quota configuration change removed one obsolete hardcoded-path test and added seven temporary-database tests. The updated suite is expected to contain 97 methods and was reported successful by the developer; the exact final test-count log has not been independently reviewed. The updated suite composition is:
+The current automated validation is divided into three workflows. Local core and RAG suites passed 132 methods (76 and 56 respectively); the cloud deployment feature commit `ac857ba` passed all three remote workflows. The configured public demo suite adds five methods. The exact remote method logs and post-merge cloud run have not been independently inspected.
 
-| Test suite | Expected methods in updated suite |
-| --- | ---: |
-| Memory and conversation context | 21 |
-| Chat service and conversation integration | 18 |
-| RAG integration, retriever and context builder | 27 |
-| Quota and SQL validator | 9 |
-| UI helpers | 8 |
-| Stabilization | 7 |
-| Standalone/shared quota configuration | 7 |
-| **Total** | **97** |
+| Workflow | Configured methods | Runtime | Checks |
+| --- | ---: | --- | --- |
+| `.github/workflows/ci.yml` | 76 | Ubuntu / Python 3.10 | SQL validator (36 scenarios in two methods), memory, conversation context, rate limits, quota configuration, evaluator, metrics, chat service |
+| `.github/workflows/rag-ci.yml` | 56 | Ubuntu / Python 3.10 | Real local embeddings/index/retrieval, context packing, mocked generation and conversation integration, UI helpers, stabilization |
+| `.github/workflows/cloud-ci.yml` | 5 | Ubuntu / Python 3.11 | Public controls, follow-up without live service, stale state, unsupported question, local-mode compatibility |
+| **Total** | **137** | | Configured methods, distinct from benchmark cases |
 
-The quota-specific tests cover standalone path and initialization, explicit shared and relative paths, missing configured storage, sibling-ledger detection and preservation of existing usage. They use temporary databases. The tests include mocked API failures/timeouts and local ChromaDB retrieval. The SQL validator's two test methods cover multiple individual safe/unsafe cases. No live Gemini generation calls are required for this suite. Live chart rendering/failure behavior and broad conversational quality still merit separate end-to-end checks.
+```mermaid
+flowchart TD
+    Git[Push or pull request] --> Core[Core CI]
+    Git --> Rag[RAG integration CI]
+    Git --> Cloud[Public Demo CI]
+    Core --> CoreDeps[Core dependencies and syntax checks]
+    Rag --> RagDeps[RAG dependencies and index ingestion]
+    Cloud --> CloudDeps[Lightweight cloud dependencies]
+    CoreDeps --> Test1[76 configured methods]
+    RagDeps --> Test2[56 configured methods]
+    CloudDeps --> Test3[5 configured methods]
+    Test1 --> Report[GitHub checks]
+    Test2 --> Report
+    Test3 --> Report
+```
+
+All workflows use read-only repository permissions and no live Gemini/MySQL credentials. RAG CI uses a real local model and ChromaDB, requiring initial model download. Quota tests use isolated temporary databases; mocked error paths test timeouts and service failures without consuming provider quota. Push path filters limit RAG and public demo runs to relevant changes; pull requests into main trigger all three. Successful CI is evidence of tested behavior, not a guarantee of production security or benchmark accuracy.
 
 ## 11. Local worktree layout and deployment
 
@@ -449,7 +482,7 @@ QueryKart-ai/                         # Local parent directory
 │       ├── checkpoint.json
 │       ├── detailed_results.csv
 │       └── summary.json
-└── querykart-app/                   # feature/conversational-chatbot
+└── querykart-app/                   # Evolving application branches
     ├── app.py
     ├── .env                        # Local application configuration
     ├── .querykart/chroma/           # Worktree-local RAG index
@@ -460,18 +493,37 @@ QueryKart-ai/                         # Local parent directory
 | --- | --- | --- |
 | `baseline-v3` | Frozen without-RAG checkpoint-compatible source | `1427d12` |
 | `feature/rag-integration` | Optional RAG, stateless evaluator mode | `d835f03` |
-| `feature/conversational-chatbot` | Chat service, UI, stabilization, portable quota configuration and screenshots | `6c9e520` |
+| `feature/conversational-chatbot` | Chat service, UI, stabilization, portable quota configuration and screenshots | `67f8b79` |
+| `feature/cloud-deployment` | Public offline entrypoint and CI | `ac857ba` |
 
-The documentation can be added on the application branch without modifying benchmark-fingerprinted files. Branches above refer to local development history, not confirmed remote availability. The baseline's original raw line endings must remain unchanged for the current checkpoint. Do not use `git reset --hard`, `git clean` or broad file restoration to recover a fingerprint without backing up results and investigating actual differences.
+The documentation can be added on the application branch without modifying benchmark-fingerprinted files. The application and cloud changes are published on main; the frozen baseline and stateless RAG branches are preserved separately for experiments. The baseline's original raw line endings must remain unchanged for the current checkpoint. Do not use `git reset --hard`, `git clean` or broad file restoration to recover a fingerprint without backing up results and investigating actual differences.
 
 ### Operational notes
 
 - In the established two-worktree setup, configure `QUERYKART_QUOTA_DB_PATH=../querykart-ai/.querykart/quota.sqlite3` in the application `.env` (or use an absolute path). The original baseline uses its own local `.querykart` path; both therefore resolve to the same existing ledger. Never reset or copy the ledger to circumvent limits.
-- For a new standalone installation with a genuinely new quota domain, leave `QUERYKART_QUOTA_DB_PATH` empty. Local quota storage initializes on first reservation. Offline mode bypasses quota, Gemini, MySQL and retrieval. Existing configured shared files must be present; a detected sibling ledger requires explicit configuration. See Section 9.1 for resolution rules. Cloud hosting still needs durable shared state and access controls.
+- For a new standalone installation with a genuinely new quota domain, leave `QUERYKART_QUOTA_DB_PATH` empty. Local quota storage initializes on first reservation. Offline mode bypasses quota, Gemini, MySQL and retrieval. Existing configured shared files must be present; a detected sibling ledger requires explicit configuration. See Section 9.1 for resolution rules. Durable shared state and access controls are required for future live cloud hosting; the current public demo bypasses the ledger.
 - Use separate `.env` files for each worktree, with secrets ignored by Git. Do not change the original baseline model/database/settings mid-run.
-- Reuse the existing `.venv-rag` for application development or create an isolated Python 3.10 environment and install `requirements-rag.txt` and `requirements-app.txt` together. Streamlit is pinned to 1.65.0; run `python -m pip check`. A fresh isolated Windows offline installation was reported successful by the developer. Fresh live-mode and cross-platform testing remain outstanding.
+- Reuse the existing `.venv-rag` for application development or create an isolated Python 3.10 environment and install `requirements-rag.txt` and `requirements-app.txt` together. Streamlit is pinned to 1.65.0; run `python -m pip check`. A fresh isolated Windows offline installation was reported successful by the developer. Core and RAG CI subsequently passed on Ubuntu. Fresh live database setup on other platforms remains outstanding.
 - Streamlit's file watcher was disabled with `[server] fileWatcherType = "none"` to avoid a Transformers image-module import failure in the tested environment. Restart the server manually after code changes.
-- Run Streamlit locally at `http://localhost:8501`. Do not expose the live application or MySQL credentials publicly. A public deployment has not been performed or validated.
+- Run Streamlit locally at `http://localhost:8501`. Do not expose the live application or MySQL credentials publicly. The separate public offline deployment is available at https://querykart-ai.streamlit.app; anonymous access has not been independently verified.
+
+### Public deployment configuration
+
+| Setting | Value |
+| --- | --- |
+| Platform | Streamlit Community Cloud |
+| Application URL | [querykart-ai.streamlit.app](https://querykart-ai.streamlit.app) |
+| Repository / branch | `Kunjjani/querykart-ai` / `main` |
+| Entry point | `cloud/streamlit_app.py` |
+| Dependency manifest | `cloud/requirements.txt` |
+| Python | 3.11 public CI and intended deployment target; hosted runtime not independently inspected |
+| Secrets | None required; do not configure live credentials |
+| Data and SQL | Synthetic fixtures and sample SQL only |
+| Persistent quota / vector storage | Not used by public requests |
+
+For local public-mode verification, install `cloud/requirements.txt` in an isolated Python 3.11 environment, run `python -m unittest tests.test_public_demo -v`, and launch `python -m streamlit run cloud/streamlit_app.py --server.port 8502`. For hosting, deploy the same entrypoint from main. Verify anonymous browser access, the offline label, missing live controls, the monthly-sales and follow-up fixtures, CSV and charts. Do not use root `app.py` as the public cloud entrypoint.
+
+The developer successfully exercised the deployed app; independent anonymous access, hosted runtime and post-merge CI details remain to be verified. Hosting a live model/database service would be a separate architectural change, requiring access control, resource limits, secret management, privacy review and durable quota state.
 
 ## 12. Design decisions and trade-offs
 
@@ -486,6 +538,8 @@ The documentation can be added on the application branch without modifying bench
 | One request, no automatic retry | Avoids uncontrolled quota consumption | Users must explicitly retry transient failures |
 | Result-based benchmark | Tests analytical equivalence rather than query string similarity | Depends on reference correctness and data snapshot |
 | Separate worktrees and fingerprints | Preserve experimental source and completed results | Raw-byte line endings and branch-specific setup need care |
+| Separate public entrypoint, shared UI | Enforce offline-only execution without duplicating interface | Public demo supports fixed prompts, not arbitrary live analytics |
+| Three CI workflows | Isolate core, RAG and lightweight public dependencies | Model download and path filters affect integration coverage |
 
 ## 13. Next steps and release criteria
 
@@ -493,7 +547,7 @@ The documentation can be added on the application branch without modifying bench
 2. **Run controlled RAG evaluation:** verify shared quota and experimental parity; complete 50 questions with memory disabled; report paired outcomes, token cost, latency and infrastructure interruptions.
 3. **Improve reproducibility:** record dependency lock/version information and dataset snapshot; include approved, sanitized benchmark summaries. Introduce line-ending normalization for future fingerprint versions without invalidating historical checkpoints.
 4. **Validate conversational and UI behavior:** test independent questions, longer histories, ambiguous follow-ups, truncation, live failure/re-enable behavior, charts and exports against expected results.
-5. **Prepare deployable configuration:** build on the implemented configurable quota path; validate durable shared state, secure secret injection, MySQL network restrictions, user authentication/authorization, query/resource limits, audit logging and privacy review.
-6. **Publish and deploy:** merge reviewed code/documentation, confirm repository secret hygiene, verify the target environment and document actual deployment steps. Mark the project as deployed only after it is accessible and tested.
+5. **Harden before live hosting:** build on the configurable quota path; validate durable shared state, secure secret injection, MySQL network restrictions, authentication/authorization, query/resource limits, audit logging and privacy review.
+6. **Maintain the deployed offline demo:** verify anonymous access and post-merge CI, keep documentation and public URL current, and preserve the offline-only boundary. GitHub publication and initial offline hosting are complete.
 
-A single end-to-end demonstration and the preliminary benchmark are evidence of a working local prototype. Release claims should remain aligned with the completed evaluations, not future plans.
+The live local demonstration, preliminary benchmark, automated CI and hosted synthetic demo provide distinct evidence of implementation progress. Release claims should remain aligned with the completed evaluations, not future plans.
