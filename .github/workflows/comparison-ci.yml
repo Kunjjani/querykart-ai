@@ -1,0 +1,40 @@
+
+name: Comparison CI
+
+on:
+  push:
+    branches:
+      - main
+      - feature/**
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  comparison-tests:
+    name: Evaluation Comparison Tests
+    runs-on: ubuntu-latest
+
+    strategy:
+      matrix:
+        python-version: ['3.10', '3.11']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run comparison regression tests
+        run: |
+          python -m unittest \
+            tests.test_metrics \
+            tests.test_comparison_metrics \
+            tests.test_compare_runs -v

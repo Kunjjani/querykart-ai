@@ -1,6 +1,6 @@
 # QueryKart AI — System Architecture
 
-**Design and implementation notes · Local live prototype and hosted offline demo · 29 December 2026**
+**Design and implementation notes · Local live prototype and hosted offline demo · 31 December 2026**
 
 [Back to README](../README.md) · [Public demo](https://querykart-ai.streamlit.app)
 
@@ -10,7 +10,7 @@ QueryKart AI is a conversational natural-language-to-SQL application for a local
 
 The design deliberately separates generation, validation, execution, retrieval, conversation state and evaluation. It prioritizes auditable analytical logic, constrained database access and reproducible experiments over autonomous agents or unlimited query retries.
 
-**Implementation snapshot:** public deployment changes at `ac857ba`, merged into `main` through PR #4; baseline checkpoint `baseline_v3` at 24/50 completed questions. The developer demonstrated the hosted offline application on 29 December 2026. Live Gemini/MySQL/RAG execution remains local. Architectural hardening proposals for live hosting are future work.
+**Implementation snapshot:** public deployment changes at `ac857ba`, merged into `main` through PR #4; baseline checkpoint `baseline_v3` at 47/50 completed questions. The developer demonstrated the hosted offline application on 29 December 2026. Live Gemini/MySQL/RAG execution remains local. Architectural hardening proposals for live hosting are future work.
 
 ### Functional requirements
 
@@ -25,7 +25,7 @@ The design deliberately separates generation, validation, execution, retrieval, 
 | F7 | Track quota, failures, latency and tokens. | Implemented; local/session-level tracking |
 | F8 | Evaluate stateless SQL accuracy against reference queries. | Implemented; comparison incomplete |
 | F9 | Offer a hosted demonstration with no live execution. | Deployed; developer exercised synthetic examples |
-| F10 | Automatically validate code changes. | Three GitHub Actions workflows implemented |
+| F10 | Automatically validate code changes. | Four GitHub Actions workflows configured; comparison CI pending remote verification |
 
 Non-functional goals are low operational complexity, bounded prompt context, explicit failures instead of silent retries, reproducibility and least-privilege database access. Production availability, multi-tenant isolation and service-level objectives have not been established.
 
@@ -129,6 +129,7 @@ The external model necessarily sees prompt text. A user could include personal d
 | SQL validation | `security/sql_validator.py` | Parse and check candidate SQL with SQLGlot; deny prohibited operations/relations. |
 | Database access | `database/connection.py`, `schema.py`, `executor.py` | Configure connection, inspect authorized schema, execute queries, produce result frames/row counts and timing. |
 | Evaluation | `evaluation/run_evaluation.py`, `evaluator.py`, `metrics.py` | Select questions, execute trusted references, compare candidate outcomes, calculate metrics, checkpoint and resume. |
+| Offline comparison | `evaluation/compare_runs.py`, `comparison_metrics.py` | Read checkpoints, validate identity and manifests, compute matched statistics and export reports without live services. |
 
 In the stabilized chatbot, `generate_sql(user_question, return_metadata=False, *, use_rag=False, conversation_context="", progress=None)` returns either SQL text or a metadata dictionary. The original baseline version intentionally has a narrower interface and uses its original prompt and transport settings.
 
@@ -418,42 +419,46 @@ The runner records a result after each evaluated question, generates `checkpoint
 | Generation settings | Original configuration (temperature 0.1; no retries) | Match baseline for fair comparison |
 | Reporting | Accuracy, latency, tokens, failure categories | Same definitions; paired question comparison |
 
-Before the RAG run starts, verify the stateless RAG branch has equivalent base prompt/settings and the correct shared quota ledger. The current chat app has different timeout/failure handling, so avoid silently substituting it for the controlled baseline. Record any unavoidable model-version, transport or dependency differences as experimental limitations. Because the provider can change between quota days, the benchmark is not a guaranteed deterministic experiment.
+The stateless RAG worktree at `13b5b4f` has a verified shared ledger, 78 passing offline tests, six matching common package versions and an identical base-prompt hash for one tested question. Full dependency/data parity is not established. The current chat app has different timeout/failure handling, so avoid silently substituting it for the controlled baseline. Record any unavoidable model-version, transport or dependency differences as experimental limitations. Because the provider can change between quota days, the benchmark is not a guaranteed deterministic experiment.
 
 The configuration fingerprint hashes selected source files and settings using SHA-256, including their raw bytes. The RAG-capable evaluator additionally checks the persisted examples against the source JSON and hashes the stored embeddings. Different Git line endings change raw-byte fingerprints, as observed during baseline recovery. Fingerprints do not fully capture database content, all installed dependency versions or provider-side model drift. Preserve the source checkout and checkpoint; do not edit a checkpoint fingerprint to bypass compatibility checks. For a stronger final report, record dataset counts/checksum, installed packages, model metadata, benchmark manifests and a paired results table.
 
 ### 10.3 Results snapshot
 
-Observed run: `baseline_v3`, 29 December 2026. I08 and I09 passed on 28 December; subsequent I10 attempts returned HTTP 504 and 503 and were deferred. Completed metrics are unchanged.
+Observed run: `baseline_v3`, 31 December 2026. Handled API interruptions were deferred; S03–S05 remain pending.
 
 | Metric | Baseline (without RAG) | RAG (with RAG) |
 | --- | ---: | --- |
-| Benchmark completion | 24/50 (48%) | 0/50 |
-| Passed / failed | 24 / 0 | Not measured |
-| Result accuracy | 100% of 24 evaluated executable cases | Not measured |
-| Mean / median / P95 response time | 15.421 / 12.434 / 31.059 s | Not measured |
-| Reported tokens | 102,711 | Not measured |
-| Unsupported accuracy | Not yet evaluated | Not measured |
+| Benchmark completion | 47/50 (94%) | 0/50 |
+| Passed / failed | 47 / 0 | Not measured |
+| Result accuracy | 45/45 (100%) | Not measured |
+| Mean / median / P95 response time | 31.868 / 27.358 / 75.966 s | Not measured |
+| Reported tokens | 223,716 | Not measured |
+| Unsupported accuracy | 2/2 (100%) | Not measured |
 | Security rejection rate | Not yet evaluated | Not measured |
 
-Completed cases: 15 basic, nine intermediate, zero advanced, zero security/unsupported. Initial unit tests and retrieval probes are separate evidence; their pass rates do not belong in the benchmark accuracy denominator. No comparative RAG uplift is currently established.
+All three analytical difficulty groups are complete. On 31 December seven completed outcomes and three deferred API failures consumed the ten local reservations. Offline tests and retrieval probes are separate evidence. No RAG uplift is established.
 
 ### 10.4 Testing strategy and CI
 
-The current automated validation is divided into three workflows. Local core and RAG suites passed 132 methods (76 and 56 respectively); the cloud deployment feature commit `ac857ba` passed all three remote workflows. The configured public demo suite adds five methods. The exact remote method logs and post-merge cloud run have not been independently inspected.
+The current automated validation is divided into four configured workflows; the new comparison workflow awaits remote verification. Local core and RAG suites passed 132 methods (76 and 56 respectively); the cloud deployment feature commit `ac857ba` passed all three remote workflows. The configured public demo suite adds five methods. The exact remote method logs and post-merge cloud run have not been independently inspected.
 
 | Workflow | Configured methods | Runtime | Checks |
 | --- | ---: | --- | --- |
 | `.github/workflows/ci.yml` | 76 | Ubuntu / Python 3.10 | SQL validator (36 scenarios in two methods), memory, conversation context, rate limits, quota configuration, evaluator, metrics, chat service |
 | `.github/workflows/rag-ci.yml` | 56 | Ubuntu / Python 3.10 | Real local embeddings/index/retrieval, context packing, mocked generation and conversation integration, UI helpers, stabilization |
 | `.github/workflows/cloud-ci.yml` | 5 | Ubuntu / Python 3.11 | Public controls, follow-up without live service, stale state, unsupported question, local-mode compatibility |
-| **Total** | **137** | | Configured methods, distinct from benchmark cases |
+| `.github/workflows/comparison-ci.yml` | 61 per runtime (46 new) | Ubuntu / Python 3.10 and 3.11 | Offline paired metrics, validation and report exports |
+| **Total distinct** | **183** | | Excludes repeated metrics tests and runtime matrix duplication |
 
 ```mermaid
 flowchart TD
     Git[Push or pull request] --> Core[Core CI]
     Git --> Rag[RAG integration CI]
     Git --> Cloud[Public Demo CI]
+    Git --> Comp[Comparison CI]
+    Comp --> Test4[61 methods per Python version]
+    Test4 --> Report
     Core --> CoreDeps[Core dependencies and syntax checks]
     Rag --> RagDeps[RAG dependencies and index ingestion]
     Cloud --> CloudDeps[Lightweight cloud dependencies]
@@ -465,7 +470,22 @@ flowchart TD
     Test3 --> Report
 ```
 
-All workflows use read-only repository permissions and no live Gemini/MySQL credentials. RAG CI uses a real local model and ChromaDB, requiring initial model download. Quota tests use isolated temporary databases; mocked error paths test timeouts and service failures without consuming provider quota. Push path filters limit RAG and public demo runs to relevant changes; pull requests into main trigger all three. Successful CI is evidence of tested behavior, not a guarantee of production security or benchmark accuracy.
+All workflows use read-only repository permissions and no live Gemini/MySQL credentials. RAG CI uses a real local model and ChromaDB, requiring initial model download. Quota tests use isolated temporary databases; mocked error paths test timeouts and service failures without consuming provider quota. Push path filters limit RAG and public demo runs to relevant changes; pull requests into main trigger all four. Comparison CI needs no third-party dependencies. Successful CI is evidence of tested behavior, not a guarantee of production security or benchmark accuracy.
+
+### 10.5 Offline comparison and reporting
+
+```mermaid
+flowchart LR
+    A[Baseline checkpoint] --> CLI[compare_runs.py]
+    B[Optional RAG checkpoint] --> CLI
+    Q[Benchmark JSON] --> CLI
+    CLI --> M[comparison_metrics.py]
+    M --> R[JSON CSV Markdown reports]
+```
+
+The CLI reads checkpoint files without modifying them. It validates run mode, model, fingerprint format, IDs and recorded question identity against the benchmark, then records source SHA-256 hashes and manifests. It rejects existing output directories and output nested within checkpoint directories. Baseline-only mode explicitly reports no RAG evidence.
+
+Standalone metrics reuse `calculate_metrics`; token summaries include thinking and cached counts. Paired outcomes exclude reference/comparison errors on either side; paired numeric measurements use only jointly valid observations. Both-passed efficiency is reported separately. Delta is RAG minus baseline; reduction is the difference in matched totals divided by the baseline total, with positive values indicating a reduction. Missing counts and zero denominators are unavailable. The Markdown report distinguishes descriptive statistics from paired statistics; JSON retains provenance, and CSV records question-level results. Deferred infrastructure interruptions are not reconstructible from completed outcomes alone. Matching fingerprints and question identity do not prove provider stability, database parity or general SQL correctness.
 
 ## 11. Local worktree layout and deployment
 
@@ -482,6 +502,10 @@ QueryKart-ai/                         # Local parent directory
 │       ├── checkpoint.json
 │       ├── detailed_results.csv
 │       └── summary.json
+├── querykart-rag-eval/              # evaluation/rag-v1 at 13b5b4f
+│   ├── .env                        # Separate settings; shared quota path
+│   ├── .querykart/chroma/           # Frozen RAG index
+│   └── evaluation/results/rag_v1/  # Planned run
 └── querykart-app/                   # Evolving application branches
     ├── app.py
     ├── .env                        # Local application configuration
@@ -492,6 +516,7 @@ QueryKart-ai/                         # Local parent directory
 | Git line | Role | Last verified local commit |
 | --- | --- | --- |
 | `baseline-v3` | Frozen without-RAG checkpoint-compatible source | `1427d12` |
+| `evaluation/rag-v1` | Frozen stateless RAG configuration | `13b5b4f` |
 | `feature/rag-integration` | Optional RAG, stateless evaluator mode | `d835f03` |
 | `feature/conversational-chatbot` | Chat service, UI, stabilization, portable quota configuration and screenshots | `67f8b79` |
 | `feature/cloud-deployment` | Public offline entrypoint and CI | `ac857ba` |
@@ -500,7 +525,7 @@ The documentation can be added on the application branch without modifying bench
 
 ### Operational notes
 
-- In the established two-worktree setup, configure `QUERYKART_QUOTA_DB_PATH=../querykart-ai/.querykart/quota.sqlite3` in the application `.env` (or use an absolute path). The original baseline uses its own local `.querykart` path; both therefore resolve to the same existing ledger. Never reset or copy the ledger to circumvent limits.
+- In the established three-worktree setup, configure `QUERYKART_QUOTA_DB_PATH=../querykart-ai/.querykart/quota.sqlite3` in the application `.env` (or use an absolute path). The original baseline uses its own local `.querykart` path; the app and RAG evaluation must therefore resolve to the same existing ledger. Never reset or copy the ledger to circumvent limits.
 - For a new standalone installation with a genuinely new quota domain, leave `QUERYKART_QUOTA_DB_PATH` empty. Local quota storage initializes on first reservation. Offline mode bypasses quota, Gemini, MySQL and retrieval. Existing configured shared files must be present; a detected sibling ledger requires explicit configuration. See Section 9.1 for resolution rules. Durable shared state and access controls are required for future live cloud hosting; the current public demo bypasses the ledger.
 - Use separate `.env` files for each worktree, with secrets ignored by Git. Do not change the original baseline model/database/settings mid-run.
 - Reuse the existing `.venv-rag` for application development or create an isolated Python 3.10 environment and install `requirements-rag.txt` and `requirements-app.txt` together. Streamlit is pinned to 1.65.0; run `python -m pip check`. A fresh isolated Windows offline installation was reported successful by the developer. Core and RAG CI subsequently passed on Ubuntu. Fresh live database setup on other platforms remains outstanding.
@@ -539,11 +564,11 @@ The developer successfully exercised the deployed app; independent anonymous acc
 | Result-based benchmark | Tests analytical equivalence rather than query string similarity | Depends on reference correctness and data snapshot |
 | Separate worktrees and fingerprints | Preserve experimental source and completed results | Raw-byte line endings and branch-specific setup need care |
 | Separate public entrypoint, shared UI | Enforce offline-only execution without duplicating interface | Public demo supports fixed prompts, not arbitrary live analytics |
-| Three CI workflows | Isolate core, RAG and lightweight public dependencies | Model download and path filters affect integration coverage |
+| Four CI workflows | Isolate core, RAG and lightweight public dependencies | Model download and path filters affect integration coverage |
 
 ## 13. Next steps and release criteria
 
-1. **Complete baseline evaluation:** finish remaining 26 questions under the preserved `baseline_v3` configuration, including all advanced and refusal/security cases.
+1. **Complete baseline evaluation:** finish remaining three security questions under the preserved `baseline_v3` configuration.
 2. **Run controlled RAG evaluation:** verify shared quota and experimental parity; complete 50 questions with memory disabled; report paired outcomes, token cost, latency and infrastructure interruptions.
 3. **Improve reproducibility:** record dependency lock/version information and dataset snapshot; include approved, sanitized benchmark summaries. Introduce line-ending normalization for future fingerprint versions without invalidating historical checkpoints.
 4. **Validate conversational and UI behavior:** test independent questions, longer histories, ambiguous follow-ups, truncation, live failure/re-enable behavior, charts and exports against expected results.
