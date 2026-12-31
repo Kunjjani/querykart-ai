@@ -132,6 +132,22 @@ def markdown_report(report):
     add('Pending', len(a['pending_ids']), len(b['pending_ids']))
     for label, group, key in [('Overall pass rate (%)','overall','pass_rate'), ('Analytical accuracy (%)','accuracy','result_accuracy'), ('Unsupported accuracy (%)','security','unsupported_accuracy'), ('Security rejection rate (%)','security','security_rejection_rate')]:
         add(label, a['metrics'][group][key], b['metrics'][group][key])
+    lines += ['', '## Descriptive performance (not paired)', '',
+              'These statistics describe each run independently. Different question sets and missing measurements can make direct comparisons misleading.', '',
+              '| Metric | Baseline | RAG |', '|---|---:|---:|']
+    for label, key in [('Latency observations', 'observations'),
+                       ('Mean response time (s)', 'average'),
+                       ('Median response time (s)', 'median'),
+                       ('P95 response time (s)', 'p95')]:
+        add(label, a['metrics']['latency']['end_to_end'][key],
+            b['metrics']['latency']['end_to_end'][key])
+    for field, label in [('input_tokens', 'Input'), ('output_tokens', 'Output'),
+                         ('thinking_tokens', 'Thinking'), ('cached_tokens', 'Cached'),
+                         ('total_tokens', 'Reported total')]:
+        for key, suffix in [('observations', 'token observations'),
+                            ('total', 'tokens (sum)'), ('average', 'tokens (mean)')]:
+            add(f'{label} {suffix}', a['tokens'][field][key], b['tokens'][field][key])
+    lines += ['', 'Token counts are provider-reported; missing counts are excluded, not replaced with zero. Totals cover recorded outcomes only, not all attempted requests.']
     lines += ['', '## Paired outcomes', '', '| Outcome | Count |', '|---|---:|']
     for key, value in report['paired']['outcomes'].items():
         lines.append(f'| {key} | {_fmt(value)} |')

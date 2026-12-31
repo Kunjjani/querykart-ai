@@ -4,7 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from evaluation.compare_runs import build_report, write_reports, read_json, main
+from evaluation.compare_runs import build_report, write_reports, read_json, main, markdown_report
 from tests.test_comparison_metrics import row
 
 
@@ -40,6 +40,27 @@ class TestCompareRuns(unittest.TestCase):
         self.assertIsNone(r['provenance']['rag_manifest'])
         self.assertEqual(r['coverage']['eligible_pairs'],0)
         self.assertIsNone(r['paired']['outcomes']['pass_rate_delta_pp'])
+
+    def test_descriptive_baseline_only(self):
+        text = markdown_report(build_report(self.a, None, self.bench))
+        self.assertIn('## Descriptive performance (not paired)', text)
+        self.assertIn('| Mean response time (s) | 10.0 | N/A |', text)
+        self.assertIn('| Reported total tokens (sum) | 200 | N/A |', text)
+        self.assertIn('| Thinking tokens (sum) | N/A | N/A |', text)
+        self.assertIn('| total_time | 0 | N/A | N/A | N/A | N/A |', text)
+
+    def test_descriptive_partial(self):
+        text = markdown_report(self.report())
+        self.assertIn('| Latency observations | 2 | 1 |', text)
+        self.assertIn('| Reported total tokens (sum) | 200 | 100 |', text)
+        self.assertIn('| total_time | 1 | 10.0 | 8.0 | -2 | 20.0 |', text)
+
+    def test_descriptive_zero_and_missing(self):
+        self.base['results'][0]['thinking_tokens'] = 0
+        self.save(self.a, self.base)
+        text = markdown_report(build_report(self.a, None, self.bench))
+        self.assertIn('| Thinking token observations | 1 | 0 |', text)
+        self.assertIn('| Thinking tokens (sum) | 0 | N/A |', text)
 
     def test_missing_rag(self):
         self.b.unlink()
